@@ -1,5 +1,6 @@
 import type { Database, SqlJsStatic } from "sql.js";
 import { segmentAt } from "./align.ts";
+import { CUTS, OLD_FILM, OPTIONS, SLOTS, TITLE } from "./bundled.ts";
 import { KEY, NS, activeCutOf, commentsOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
 import { fromSec, r, sec, type R } from "./rational.ts";
 import { resolve, sourceLines } from "./resolve.ts";
@@ -44,6 +45,7 @@ export class CutDoc {
     const version = String(doc.rows("SELECT schema_version FROM film")[0]?.schema_version);
     if (version !== SCHEMA_VERSION) throw new Error(`Unsupported .cut version: ${version}`);
     doc.adopt();
+    doc.rename();
     doc.fillIn();
     return doc;
   }
@@ -56,6 +58,23 @@ export class CutDoc {
     for (const t of TABLES) if (t !== "blobs") this.db.run(`UPDATE ${t} SET meta = replace(meta, ?, ?) WHERE instr(meta, ?)`, [`"${old}`, `"${NS}`, `"${old}`]);
     this.db.run("UPDATE revisions SET snapshot_json = replace(snapshot_json, ?, ?)", [`"${old}`, `"${NS}`]);
     this.db.run("VACUUM"); // or the old bytes stay behind in free pages
+  }
+  /** A copy of the bundled film from before its cuts were named after models. Only names it shipped with change. */
+  private rename() {
+    const g = this.graph(), { meta, id } = g.film;
+    if (id !== OLD_FILM || !cutsOf(g).some((c) => CUTS[c.id]?.[0] === c.name)) return;
+    // A cut someone assembled spells out its parts, as in "Hook: Cold open, Body: Camera A".
+    const parts = (bet: string) => bet.split(", ").map((p) => { const [slot, name] = p.split(": "); return OPTIONS[name] ? `${slot === "Ending" ? "End" : slot}: ${OPTIONS[name]}` : p; }).join(", ");
+    this.setMeta("film", id, {
+      ...(meta.title === TITLE[0] ? { title: TITLE[1] } : {}),
+      [KEY.slots]: slotsOf(g).map((s) => (SLOTS[s.switch]?.[0] === s.label ? { ...s, label: SLOTS[s.switch][1] } : s)),
+      [KEY.cuts]: cutsOf(g).map((c) => { const now = CUTS[c.id]; return now && now[0] === c.name ? { ...c, name: now[1], bet: now[2], ...(c.render ? { render: now[3] } : {}) } : c.origin === "assembled" && c.bet ? { ...c, bet: parts(c.bet) } : c; }),
+    });
+    for (const s of slotsOf(g)) for (const o of g.children.get(s.switch) ?? []) {
+      const now = o.meta[KEY.origin] === "original" ? OPTIONS[String(o.meta[KEY.label])] : undefined;
+      if (now) this.setMeta("nodes", o.id, { [KEY.label]: now, ...(o.meta.title ? { title: now } : {}) });
+    }
+    this.pending = [];
   }
   /** A .cut made by another tool has switches but no slots or named cuts. Read them off the tree. */
   private fillIn() {

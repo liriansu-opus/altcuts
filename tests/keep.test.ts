@@ -22,18 +22,18 @@ const talk = () => {
 };
 
 test("a round trip keeps the live cut, new cuts, comments and every verdict with its reason", () => {
-  const doc = CutDoc.open(SQL, bytes), before = doc.graph(), live = { ...cutsOf(before)[0].switches, sw_hook: "cold" };
+  const doc = CutDoc.open(SQL, bytes), before = doc.graph(), live = { ...cutsOf(before)[0].switches, sw_hook: "gpt" };
   const cut = doc.edit("Save", () => doc.saveCut({ name: "Mine", switches: live, bet: "Mine to test.", origin: "assembled" }), { author: "you" });
   doc.setSwitches(live, cut.id);
-  doc.setVerdict("sw_body", "a", "FIRE", "Closest lens");
-  doc.setVerdict("sw_body", "b", "KEEP", "Good spare");
-  doc.setVerdict("sw_hook", "show", "KILL", "Explains too much");
+  doc.setVerdict("sw_body", "opus", "FIRE", "Closest lens");
+  doc.setVerdict("sw_body", "gpt", "KEEP", "Good spare");
+  doc.setVerdict("sw_hook", "gemini", "KILL", "Explains too much");
   doc.addComment({ text: "Hold here", at: 1, switches: live, x: 0.4, y: 0.6 });
   const g = reopen(doc).graph(), verdicts = (sw: string) => Object.fromEntries(optionsOf(g, sw).flatMap((o) => { const v = verdictOf(o.meta); return v ? [[o.optionKey, { tag: v.tag, reason: v.reason }]] : []; }));
   assert.equal(cutsOf(g).at(-1)!.name, "Mine");
   assert.deepEqual(Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active])), live);
-  assert.deepEqual(verdicts("sw_body"), { a: { tag: "FIRE", reason: "Closest lens" }, b: { tag: "KEEP", reason: "Good spare" } });
-  assert.deepEqual(verdicts("sw_hook"), { show: { tag: "KILL", reason: "Explains too much" } });
+  assert.deepEqual(verdicts("sw_body"), { opus: { tag: "FIRE", reason: "Closest lens" }, gpt: { tag: "KEEP", reason: "Good spare" } });
+  assert.deepEqual(verdicts("sw_hook"), { gemini: { tag: "KILL", reason: "Explains too much" } });
   assert.equal(commentsOf(g).length, commentsOf(before).length + 1);
 });
 
@@ -46,6 +46,28 @@ test("a file written under an earlier name of this app opens as if nothing happe
   assert.deepEqual(slotsOf(g), slotsOf(now));
   assert.deepEqual(commentsOf(g), commentsOf(now));
   assert.ok(!Buffer.from(doc.export()).includes(old));
+});
+
+test("a copy of the bundled film from before the models opens under the new names, edits and all", () => {
+  // Turn today's file back into the old one: the ids, keys and names it had then.
+  const db = raw(), swap = (table: string, column: string, from: string, to: string) => db.run(`UPDATE ${table} SET ${column} = replace(${column}, ?, ?)`, [from, to]);
+  db.run("PRAGMA foreign_keys = OFF");
+  db.run("UPDATE film SET id = 'alternate_cuts'");
+  for (const [now, id, name] of [["opus", "full", "Full Story"], ["gpt", "punchy", "Punchy"], ["gemini", "visual", "Visual Proof"]]) { swap("film", "meta", `"id":"${now}"`, `"id":"${id}"`); swap("film", "meta", `"name":"${{ opus: "Opus 5.6", gpt: "GPT 6.3 Astra", gemini: "Gemini Neon" }[now]}"`, `"name":"${name}"`); }
+  swap("film", "meta", '"altcuts"', '"Alternate Cuts"'); swap("film", "meta", '"End"', '"Ending"'); swap("film", "meta", "renders/opus-5-6.mp4", "renders/full.mp4");
+  for (const [id, label] of [["sw_hook__gpt", "Cold open"], ["sw_ending__gpt_gemini", "Lights out"], ["sw_proof__gemini", "Macro"]]) db.run("UPDATE nodes SET meta = json_set(meta, ?, ?) WHERE id = ?", [`$."${NS}label"`, label, id]);
+  const g0 = cutsOf(CutDoc.open(SQL, bytes).graph()), mine = { id: "mine", name: "Punchy", origin: "assembled", bet: "Hook: Cold open, Ending: Lights out", switches: g0[1].switches };
+  db.run(`UPDATE film SET meta = json_insert(meta, '$."${NS}cuts"[#]', json(?))`, [JSON.stringify(mine)]);
+  const doc = CutDoc.open(SQL, db.export()), g = doc.graph(), now = CutDoc.open(SQL, bytes).graph();
+  assert.deepEqual(cutsOf(g).map((c) => c.name), ["Opus 5.6", "GPT 6.3 Astra", "Gemini Neon", "Punchy"]); // the last is someone's own
+  assert.equal(cutsOf(g)[3].bet, "Hook: GPT 6.3 Astra, End: GPT 6.3 Astra + Gemini Neon");
+  assert.equal(cutsOf(g)[0].render, cutsOf(now)[0].render);
+  assert.deepEqual(slotsOf(g), slotsOf(now));
+  assert.equal(g.film.meta.title, "altcuts");
+  for (const s of slotsOf(now)) assert.deepEqual(optionsOf(g, s.switch).map((o) => o.meta[`${NS}label`]), optionsOf(now, s.switch).map((o) => o.meta[`${NS}label`]));
+  assert.equal(commentsOf(g).length, commentsOf(now).length);
+  assert.equal(doc.log.length, 0);
+  assert.deepEqual(cutsOf(reopen(doc).graph()), cutsOf(g));
 });
 
 test("a .cut from another tool, with no slots or cuts of ours, still opens and plays", () => {

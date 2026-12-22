@@ -15,6 +15,8 @@ const P = {
   chevron: "M4.5 6.5 8 10l3.5-3.5",
   plus: "M8 3v10M3 8h10",
   minus: "M3 8h10",
+  panel: "M2 3.5h12v9H2zM9.8 3.5v9",
+  more: "M3.4 8h0M8 8h0M12.6 8h0",
   gear: "M3 4.6h6M12 4.6h1M3 11.4h1M7 11.4h6M10.5 6.1a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5.5 12.9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z",
 } as const;
 
@@ -22,7 +24,7 @@ export type IconName = keyof typeof P;
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   const solid = name === "play" || name === "pause";
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" fill={solid ? "currentColor" : "none"} stroke={solid ? "none" : "currentColor"} strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" fill={solid ? "currentColor" : "none"} stroke={solid ? "none" : "currentColor"} strokeWidth={name === "more" ? 2 : 1.3} strokeLinecap="round" strokeLinejoin="round">
       <path d={P[name]} />
     </svg>
   );

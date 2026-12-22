@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { room, useRoom } from "@/lib/store.ts";
+import { Wordmark } from "./Dots.tsx";
 import { Grid } from "./Grid.tsx";
 import { Icon } from "./icons.tsx";
 import { Inspector } from "./Inspector.tsx";
@@ -22,9 +23,11 @@ export function App() {
       else if (k === " ") { done(); room.toggle(); }
       else if (k === "s") { done(); room.setMode("stage"); }
       else if (k === "g") { done(); room.setMode("grid"); }
-      else if (k === "c") { done(); room.startComment(); }
+      else if (k === "t") { done(); room.openTab("transcript", true); }
+      else if (k === "p") { done(); room.openTab("proposals", true); }
+      else if (k === "c") { done(); if (st.commenting) { room.startComment(false); room.set({ drawer: false }); } else { room.openTab("comments"); room.startComment(true); } }
       else if (k === "m") { done(); room.mute(!st.muted); }
-      else if (k === "escape") { if (st.commenting) room.startComment(false); else if (st.notice) room.set({ notice: null }); }
+      else if (k === "escape") { if (st.commenting) room.startComment(false); else if (st.drawer && !st.inspector) room.set({ drawer: false }); else if (st.notice) room.set({ notice: null }); }
       else if (k === "arrowleft" || k === "arrowright") {
         done();
         const t = room.director!.transport.now(), lines = st.plan.lines;
@@ -48,16 +51,15 @@ export function App() {
 
   if (s.status !== "ready") return (
     <main className="app view-stage boot">
-      <header className="top"><div className="top-left"><span className="wordmark">altcuts</span></div></header>
-      <section className="stage" aria-busy={s.status === "loading"}>
-        <div className="screen-row"><div className="screen" style={{ aspectRatio: 16 / 9, ["--ar" as string]: 16 / 9 }}><Poster /></div></div>
-        {s.status === "error" ? <p className="boot-error" role="alert">{s.error} <button className="link strong" onClick={() => location.reload()}>Try again</button></p> : <div className="boot-bar"><i /></div>}
+      <header className="top"><div className="top-left"><Wordmark /></div></header>
+      <section className="stage" aria-busy={s.status === "loading"} style={{ ["--ar" as string]: 16 / 9 }}>
+        <div className="screen" style={{ aspectRatio: 16 / 9 }}><Poster />{s.status !== "error" && <div className="boot-bar"><i /></div>}</div>
+        {s.status === "error" && <p className="boot-error" role="alert">{s.error} <button className="link strong" onClick={() => location.reload()}>Try again</button></p>}
       </section>
-      <aside className="panel" />
     </main>
   );
   return (
-    <main className={`app view-${s.mode}`} data-saved={s.saved} data-started={s.started}>
+    <main className={`app view-${s.mode}`} data-saved={s.saved} data-started={s.started} data-drawer={s.drawer && s.mode === "stage"}>
       <TopBar />
       {s.mode === "stage" ? <><Stage /><Panel /></> : <Grid />}
       {s.inspector && <Inspector />}
@@ -65,7 +67,7 @@ export function App() {
         {s.job && <JobCard />}
         {s.notice && <p className="toast" role="alert" data-testid="notice"><span>{s.notice.text}</span>{s.notice.action && <button className="act" onClick={s.notice.action.run} data-testid="notice-action">{s.notice.action.label}</button>}<button onClick={() => room.set({ notice: null })} aria-label="Dismiss"><Icon name="close" size={14} /></button></p>}
       </div>
-      {drag && <div className="dropzone"><p>Drop a video to get three cuts of it</p><small>Or a .cut file, to pick up where it left off. Your video stays on this machine.</small></div>}
+      {drag && <div className="dropzone"><p>Drop a video or a .cut</p><small>It stays on this machine</small></div>}
     </main>
   );
 }

@@ -1,27 +1,17 @@
 "use client";
-/** Three films at once on one clock. Point at one to hear it, take what works from each. */
+/** Three films at once on one clock. Point at one to hear it, take a part from each, play what that makes. */
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { clock, signed } from "@/lib/cut/align.ts";
 import { KEY, optionLabel, optionsOf, slotsOf, verdictOf } from "@/lib/cut/meta.ts";
 import { resolve, slicePlan } from "@/lib/cut/resolve.ts";
 import type { Plan, Switches } from "@/lib/cut/types.ts";
-import { PEAK_RATE } from "@/lib/player/media.ts";
 import { room, useRoom } from "@/lib/store.ts";
+import { Digit } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
 import { useTick } from "./useTick.ts";
 import { Viewport } from "./Viewport.tsx";
 
 interface Cell { id: string; name: string; note: string; plan: Plan; switches: Switches }
-
-function wave(plan: Plan, h: number) {
-  let d = "";
-  for (let x = 0; x < 230; x++) {
-    const t = (x / 230) * plan.duration, s = plan.segments.find((q) => t < q.end), p = s?.sound && room.media.get(s.sound.asset)?.peaks;
-    const a = p ? Math.max(0.05, p[Math.min(p.length - 1, Math.floor((s!.sound!.in + t - s!.start) * PEAK_RATE))]) : 0.05;
-    d += `M${x * 2 + 1} ${(h / 2 - (a * h) / 2.2).toFixed(1)}v${((a * h) / 1.1).toFixed(1)}`;
-  }
-  return d;
-}
 
 export function Grid() {
   const s = useRoom(), { g } = s, slots = slotsOf(g);
@@ -56,57 +46,47 @@ export function Grid() {
   useTick((t) => {
     if (time.current) time.current.textContent = clock(t);
     if (fill.current) fill.current.style.transform = `scaleX(${Math.min(1, t / longest)})`;
-    cells.forEach((c, i) => { const el = heads.current[i]; if (el) { el.style.left = `${Math.min(1, t / c.plan.duration) * 100}%`; const over = String(t > c.plan.duration + 0.02), box = el.closest<HTMLElement>(".cell"); if (box && box.dataset.over !== over) box.dataset.over = over; } });
+    cells.forEach((c, i) => { const el = heads.current[i]; if (el) { el.style.transform = `scaleX(${Math.min(1, t / c.plan.duration)})`; const over = String(t > c.plan.duration + 0.02), box = el.closest<HTMLElement>(".cell"); if (box && box.dataset.over !== over) box.dataset.over = over; } });
   });
   const to = (e: PointerEvent) => { const r = bar.current!.getBoundingClientRect(); room.seek(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * longest); };
   const swap = (i: number, id: string) => { const now = cells.map((c) => c.id), j = now.indexOf(id); if (j >= 0) now[j] = now[i]; now[i] = id; setChosen({ ...chosen, [view]: now }); };
   const slotName = slots.find((x) => x.switch === view)?.label;
+  /** The number of the cut an option comes from. */
+  const from = (sw: string, key: string) => s.cuts.findIndex((c) => c.switches[sw] === key) + 1;
 
   return (
     <section className="grid" aria-label="Audition Grid">
-      <div className="grid-head">
-        <div className="seg small" role="tablist" aria-label="Compare">
-          <button role="tab" aria-selected={view === "cuts"} onClick={() => setView("cuts")}>Whole cuts</button>
-          {slots.map((x) => <button key={x.switch} role="tab" aria-selected={view === x.switch} onClick={() => setView(x.switch)} data-testid={`slot-${x.switch}`}>{x.label}</button>)}
-        </div>
-        <p className="dim">{s.audible ? "Point at a picture to hear it" : "Click anywhere for sound, then point at a picture to hear it"}</p>
-      </div>
-      <div className="cells" style={{ ["--n" as string]: Math.max(2, cells.length) }}>
+      <div className="cells" style={{ ["--n" as string]: Math.max(2, cells.length), ["--ar" as string]: g.film.width / g.film.height }}>
         {cells.map((c, i) => (
           <article key={i} className={`cell${solo === i ? " solo" : ""}`} onMouseEnter={() => setSolo(i)} data-testid={`cell-${i}`}>
-            <div className="cell-screen" style={{ aspectRatio: g.film.width / g.film.height }} onClick={() => { if (s.audible) room.toggle(); }}><Viewport index={i} /><span className="ended">Ended at {clock(c.plan.duration)}</span></div>
-            <div className="cell-wave"><svg viewBox="0 0 460 26" preserveAspectRatio="none" aria-hidden="true"><path d={wave(c.plan, 26)} /></svg><i ref={(el) => { heads.current[i] = el; }} /></div>
-            <div className="cell-name">
-              {pool.length > 3 ? <label className="pick"><select value={c.id} onChange={(e) => swap(i, e.target.value)} aria-label="Shown here">{pool.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><Icon name="chevron" size={14} /></label> : <b>{c.name}</b>}
-              <Icon name={solo === i && s.audible && !s.muted ? "sound" : "mute"} size={14} />
-              <span className="num">{clock(c.plan.duration)}</span>
+            <div className="cell-screen" style={{ aspectRatio: g.film.width / g.film.height }} onClick={() => { if (s.audible) room.toggle(); }}><Viewport index={i} /><span className="ended">Ended</span><i ref={(el) => { heads.current[i] = el; }} /></div>
+            <div className="cell-name" title={c.note}>
+              <Digit n={view === "cuts" ? s.cuts.findIndex((x) => x.id === c.id) + 1 : from(view, c.id)} />
+              {pool.length > 3 ? <label className="pick"><select value={c.id} onChange={(e) => swap(i, e.target.value)} aria-label="Shown here">{pool.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><Icon name="chevron" size={12} /></label> : <b>{c.name}</b>}
+              {solo === i && <Icon name={s.audible && !s.muted ? "sound" : "mute"} size={14} />}
+              <span className="num">{Math.round(c.plan.duration)}s</span>
             </div>
-            {c.note && <p className="cell-note">{c.note}</p>}
-            {view !== "cuts" && <p className="cell-words">{c.plan.lines.map((l) => l.text).join(" ")}</p>}
             {view === "cuts" ? (
-              <ul className="uses">{slots.map((x) => { const on = picks[x.switch] === c.switches[x.switch]; return (
-                <li key={x.switch}><button className={on ? "on" : ""} aria-pressed={on} onClick={() => setPicks({ ...picks, [x.switch]: c.switches[x.switch] })} data-testid={`use-${i}-${x.switch}`}>
-                  <span>{on ? "Using this" : "Use this"} {x.label}</span><em>{optionLabel(g, x.switch, c.switches[x.switch])}</em>{on && <Icon name="check" size={14} />}</button></li>); })}</ul>
-            ) : (
-              <button className={`btn wide${picks[view] === c.id ? " solid" : ""}`} aria-pressed={picks[view] === c.id} onClick={() => setPicks({ ...picks, [view]: c.id })} data-testid={`use-${i}-${view}`}>{picks[view] === c.id ? `Using this ${slotName}` : `Use this ${slotName}`}</button>
-            )}
+              <ul className="chips">{slots.map((x) => { const on = picks[x.switch] === c.switches[x.switch]; return (
+                <li key={x.switch}><button className={on ? "on" : ""} aria-pressed={on} title={on ? `This ${x.label} is in your mix` : `Use this ${x.label}`} onClick={() => setPicks({ ...picks, [x.switch]: c.switches[x.switch] })} data-testid={`use-${i}-${x.switch}`}>{x.label}</button></li>); })}</ul>
+            ) : <>
+              <ul className="chips"><li><button className={picks[view] === c.id ? "on" : ""} aria-pressed={picks[view] === c.id} onClick={() => setPicks({ ...picks, [view]: c.id })} data-testid={`use-${i}-${view}`}>{slotName}</button></li></ul>
+              <p className="cell-words">{c.plan.lines.map((l) => l.text).join(" ")}</p>
+            </>}
           </article>
         ))}
       </div>
-      <div className="grid-foot">
-        <div className="grid-transport">
-          <button className="round" onClick={() => room.toggle()} aria-label={s.playing ? "Pause" : "Play"}><Icon name={s.playing ? "pause" : "play"} /></button>
-          <span className="time num"><span ref={time}>00:00.0</span><span className="dim">{clock(longest)}</span></span>
-          <div ref={bar} className="scrub" role="slider" aria-label="Position in all films" aria-valuemin={0} aria-valuemax={Math.round(longest)} aria-valuenow={0} tabIndex={-1}
-            onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); to(e); }} onPointerMove={(e) => { if (e.buttons) to(e); }}>
-            <div className="scrub-track"><div className="scrub-fill" ref={fill} />{cells.filter((c) => c.plan.duration < longest - 0.05).map((c) => <i key={c.id} title={`${c.name} ends`} style={{ left: `${(c.plan.duration / longest) * 100}%` }} />)}</div>
-          </div>
+      <div className="mixer">
+        <div ref={bar} className="scrub" role="slider" aria-label="Position in all films" aria-valuemin={0} aria-valuemax={Math.round(longest)} aria-valuenow={0} tabIndex={-1}
+          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); to(e); }} onPointerMove={(e) => { if (e.buttons) to(e); }}>
+          <div className="scrub-track"><div className="scrub-fill" ref={fill} /></div>
         </div>
-        <div className="assembly">
-          <ol>{slots.map((x) => <li key={x.switch}>{s.thumbs.get(`${x.switch}/${picks[x.switch]}`) && <img src={s.thumbs.get(`${x.switch}/${picks[x.switch]}`)} alt="" />}<span><small>{x.label}</small>{optionLabel(g, x.switch, picks[x.switch])}</span></li>)}</ol>
-          <p className="num" data-testid="assembled">{clock(made.duration)}<small>{twin ? `this is ${twin.name}` : `${signed(made.duration - s.plans.get(s.cuts[0].id)!.duration)} against ${s.cuts[0].name}`}</small></p>
-          <button className="btn solid big" onClick={() => { room.setMode("stage"); room.keepMix(picks); }} data-testid="assemble">{twin ? `Play ${twin.name}` : "Assemble as New Cut"}</button>
-        </div>
+        <button className="round" onClick={() => room.toggle()} aria-label={s.playing ? "Pause" : "Play"} title="Space"><Icon name={s.playing ? "pause" : "play"} size={14} /></button>
+        <span className="time"><span ref={time}>00:00.0</span></span>
+        <ol className="tiles">{slots.map((x) => { const n = from(x.switch, picks[x.switch]), still = s.thumbs.get(`${x.switch}/${picks[x.switch]}`); return (
+          <li key={x.switch}><button aria-pressed={view === x.switch} title={view === x.switch ? "Back to whole cuts" : `Compare every ${x.label}`} onClick={() => setView(view === x.switch ? "cuts" : x.switch)} data-testid={`slot-${x.switch}`}>{still ? <img src={still} alt="" /> : <i />}<span><Digit n={n} pitch={2.5} />{x.label}</span></button></li>); })}</ol>
+        <span className="time" data-testid="assembled" title={twin ? `This is ${twin.name}` : `${signed(made.duration - s.plans.get(s.cuts[0].id)!.duration)} against ${s.cuts[0].name}`}>{clock(made.duration)}</span>
+        <button className="btn solid" onClick={() => { room.setMode("stage"); room.keepMix(picks); }} title={twin ? `Play ${twin.name}` : "Save this mix as a new cut"} data-testid="assemble">{twin ? "Play" : "Assemble"}</button>
       </div>
     </section>
   );

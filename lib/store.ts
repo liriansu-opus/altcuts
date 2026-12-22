@@ -48,6 +48,8 @@ export interface State {
   thumbs: Map<string, string>;
   mode: Mode;
   tab: Tab;
+  /** The side drawer. Closed until someone asks for it, or for something that lives in it. */
+  drawer: boolean;
   playing: boolean;
   audible: boolean;
   muted: boolean;
@@ -77,7 +79,7 @@ const SQL = () => (sqlite ??= initSqlJs({ locateFile: () => "/sql-wasm.wasm" }))
 const empty: State = {
   status: "loading", started: false, arrived: 0, error: null, notice: null, saved: "clean", fileName: "film.cut", sample: true,
   g: null as unknown as Graph, cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
-  mode: "stage", tab: "transcript", playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
+  mode: "stage", tab: "transcript", drawer: false, playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
   proposals: [], applied: {}, composing: false, composer: null, proposalNote: null, proposalFor: null,
   env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, job: null, inspector: false, settings: false,
 };
@@ -423,6 +425,12 @@ class Room {
     this.set({ mode, commenting: false, draft: null });
   }
 
+  /** Slide the drawer out on one of its tabs. Asking for the open one again puts it away. */
+  openTab(tab: Tab, toggle = false) {
+    if (this.state.mode !== "stage") this.setMode("stage");
+    this.set(toggle && this.state.drawer && this.state.tab === tab ? { drawer: false } : { tab, drawer: true });
+  }
+
   // ---- comments ----
   startComment(on = !this.state.commenting) {
     if (on && this.state.mode !== "stage") this.setMode("stage");
@@ -438,7 +446,7 @@ class Room {
     const { draft: d, live, cut } = this.state;
     if (!d || !text.trim()) return;
     const id = this.doc.addComment({ text: text.trim(), at: d.at, switches: live, x: d.x, y: d.y, event: d.event, line: d.line, quote: d.quote, cut: cut?.id ?? null });
-    this.set({ draft: null, commenting: false, focusComment: id, tab: "comments" });
+    this.set({ draft: null, commenting: false, focusComment: id, tab: "comments", drawer: true });
     this.edited();
   }
   resolveComment(id: string, done: boolean) { this.doc.setCommentResolved(id, done); this.edited(); }
@@ -474,7 +482,7 @@ class Room {
     const { g, cut, cuts, live } = this.state, provider = this.liveProvider;
     // Proposals build on a named cut, so an unsaved mix is kept first.
     const base = cut ?? this.keepMix(live, "Mix") ?? cuts[0];
-    this.set({ tab: "proposals", proposals: [], proposalNote: null, proposalFor: comment?.id ?? null, composing: true, composer: provider ? (provider === "anthropic" ? "Claude" : "OpenAI") : "Local Composer" });
+    this.set({ tab: "proposals", drawer: true, proposals: [], proposalNote: null, proposalFor: comment?.id ?? null, composing: true, composer: provider ? (provider === "anthropic" ? "Claude" : "OpenAI") : "Local Composer" });
     const local = (note: string | null) => {
       const list = composeLocally(this.state.g, base.id, intent, comment);
       this.set({ proposals: list, composing: false, composer: "Local Composer", proposalNote: note ?? (list.length ? null : "Every move the Local Composer knows is already on the shelf.") });

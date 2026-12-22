@@ -1,10 +1,12 @@
 "use client";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { clock, signed } from "@/lib/cut/align.ts";
+import { gap } from "@/lib/cut/transcript.ts";
 import type { Comment, NamedCut } from "@/lib/cut/types.ts";
 import { openComments, placeOf, room, useRoom } from "@/lib/store.ts";
 import { DiffLines } from "./CutCard.tsx";
 import { CutMap } from "./CutMap.tsx";
+import { Digit } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
 import { useTick } from "./useTick.ts";
 import { Viewport } from "./Viewport.tsx";
@@ -17,7 +19,7 @@ export function Stage() {
     room.mute(room.state.muted);
   }, []);
   const press = (e: PointerEvent) => {
-    if ((e.target as HTMLElement).closest("button,form") || s.commenting) return;
+    if ((e.target as HTMLElement).closest("button,form,.scrub") || s.commenting) return;
     if (!s.audible) void room.unlock(); else room.toggle();
   };
   // On release, so the browser has finished moving focus before the text field asks for it.
@@ -27,19 +29,17 @@ export function Stage() {
     room.placeDraft((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
   };
   return (
-    <section className="stage" aria-label="Stage">
-      <div className="screen-row">
-        <div ref={box} className={`screen${s.commenting ? " picking" : ""}`} style={{ aspectRatio: landscape, ["--ar" as string]: landscape }} onPointerDown={press} onClick={place} data-testid="screen">
-          <Viewport index={0} />
-          <Pins />
-          {s.draft && <DraftBox />}
-          {s.hud && <p className="hud" key={s.hud.id} role="status" data-testid="hud">{s.hud.text}{s.hud.strong && <b>{s.hud.strong}</b>}</p>}
-          {s.commenting && !s.draft && <p className="hint">Click the picture to pin a comment</p>}
-          {!s.audible && !s.commenting && <button className="sound-pill" onClick={() => { void room.unlock(); }}><Icon name="mute" />Click for sound</button>}
-        </div>
+    <section className="stage" aria-label="Stage" style={{ ["--ar" as string]: landscape }}>
+      <div ref={box} className={`screen${s.commenting ? " picking" : ""}`} style={{ aspectRatio: landscape }} onPointerDown={press} onClick={place} data-testid="screen">
+        <Viewport index={0} />
+        <Pins />
+        {s.draft && <DraftBox />}
+        {s.hud && <p className="hud" key={s.hud.id} role="status" data-testid="hud">{s.hud.text}{s.hud.strong && <b>{s.hud.strong}</b>}</p>}
+        {s.commenting && !s.draft && <p className="hint">Click the picture</p>}
+        {!s.commenting && <Scrub />}
       </div>
-      <Scrub />
-      <Shelf />
+      <Caption />
+      <Controls />
       <CutMap />
     </section>
   );
@@ -52,14 +52,29 @@ function Scrub() {
   return (
     <div ref={bar} className="scrub" role="slider" aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(plan.duration)} aria-valuenow={0} tabIndex={-1}
       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); to(e); }} onPointerMove={(e) => { if (e.buttons) to(e); }}>
-      <div className="scrub-track"><div className="scrub-fill" ref={fill} />{plan.switches.slice(1).map((w) => <i key={w.id} style={{ left: `${(w.start / plan.duration) * 100}%` }} />)}</div>
+      <div className="scrub-track"><div className="scrub-fill" ref={fill} /></div>
     </div>
   );
 }
 
-/** Play, time, and every cut on the shelf. */
-function Shelf() {
-  const s = useRoom(), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null);
+/** The sentence being said, and nothing else. Words light up as they are spoken. */
+function Caption() {
+  const { plan, cut } = useRoom(), [at, setAt] = useState(0), row = useRef<HTMLParagraphElement>(null), line = plan.lines[Math.min(at, plan.lines.length - 1)];
+  useTick((t) => {
+    const i = Math.max(0, plan.lines.findLastIndex((l) => l.start <= t + 0.03));
+    if (i !== at) setAt(i);
+    row.current?.querySelectorAll<HTMLElement>("span").forEach((el, k) => { const said = String((line?.words[k]?.start ?? 0) <= t + 0.03); if (el.dataset.said !== said) el.dataset.said = said; });
+  });
+  return (
+    <p className="caption" ref={row} key={line ? `${cut?.id}/${line.id}` : ""} data-testid="caption">
+      {line && (line.words.length ? line.words.map((w, i) => [<span key={i}>{w.text}</span>, gap(w.text, line.words[i + 1]?.text)]) : <span>{line.text}</span>)}
+    </p>
+  );
+}
+
+/** Play and time, the cuts in the middle, sound and comments. */
+function Controls() {
+  const s = useRoom(), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null), silent = s.muted || !s.audible;
   useTick((t) => { const v = clock(t); if (time.current && time.current.textContent !== v) time.current.textContent = v; });
   useEffect(() => {
     const show = () => shelf.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -68,37 +83,39 @@ function Shelf() {
     return () => removeEventListener("resize", show);
   }, [s.cut?.id, s.cuts.length]);
   return (
-    <div className="shelf">
-      <button className="round" onClick={() => room.toggle()} aria-label={s.playing ? "Pause" : "Play"} title="Space"><Icon name={s.playing ? "pause" : "play"} /></button>
-      <span className="time num"><span ref={time}>00:00.0</span><span className="dim">{clock(s.plan.duration)}</span></span>
-      <div className="pills" ref={shelf}>
-        {s.cuts.map((c, i) => <Pill key={c.id} cut={c} n={i + 1} />)}
-        {!s.cut && (
-          <span className="pill on mix"><b>Mix</b><button onClick={() => room.keepMix()}>Keep as a cut</button></span>
-        )}
+    <div className="controls">
+      <div className="side">
+        <button className="round" onClick={() => room.toggle()} aria-label={s.playing ? "Pause" : "Play"} title="Space"><Icon name={s.playing ? "pause" : "play"} size={14} /></button>
+        <span className="time"><span ref={time}>00:00.0</span><span className="dim"> / {clock(s.plan.duration)}</span></span>
       </div>
-      <button className={`tool${s.commenting ? " on" : ""}`} onClick={() => room.startComment()} title="Comment on the picture (C)" aria-pressed={s.commenting}><Icon name="pin" />Comment<kbd>C</kbd></button>
-      <button className="round ghost" onClick={() => { void room.unlock(); room.mute(s.audible ? !s.muted : false); }} aria-label={s.muted || !s.audible ? "Turn sound on" : "Mute"} title="Sound (M)"><Icon name={s.muted || !s.audible ? "mute" : "sound"} /></button>
+      <div className="pills" ref={shelf} data-many={s.cuts.length > 4}>
+        {s.cuts.map((c, i) => <Pill key={c.id} cut={c} n={i + 1} />)}
+        {!s.cut && <span className="pill on mix"><b>Mix</b><button onClick={() => room.keepMix()} title="Keep this mix as a cut" data-testid="keep-mix">Keep</button></span>}
+      </div>
+      <div className="side end">
+        <button className={`icon-btn${s.audible ? "" : " nudge"}`} onClick={() => { void room.unlock(); room.mute(s.audible ? !s.muted : false); }} aria-label={silent ? "Turn sound on" : "Mute"} title={silent ? "Sound on (M)" : "Mute (M)"} data-testid="sound"><Icon name={silent ? "mute" : "sound"} /></button>
+        <button className={`icon-btn${s.commenting ? " on" : ""}`} onClick={() => room.startComment()} title="Comment on the picture (C)" aria-label="Comment on the picture" aria-pressed={s.commenting} data-testid="comment"><Icon name="pin" /></button>
+      </div>
     </div>
   );
 }
 
 function Pill({ cut, n }: { cut: NamedCut; n: number }) {
-  const s = useRoom(), plan = s.plans.get(cut.id)!, on = s.cut?.id === cut.id, main = s.plans.get(s.cuts[0].id)!;
+  const s = useRoom(), plan = s.plans.get(cut.id)!, on = s.cut?.id === cut.id;
   const [at, setAt] = useState<{ left: number; bottom: number } | null>(null), timer = useRef<ReturnType<typeof setTimeout>>(undefined), [name, setName] = useState<string | null>(null);
-  const show = (el: HTMLElement) => { clearTimeout(timer.current); const r = el.getBoundingClientRect(); timer.current = setTimeout(() => setAt({ left: Math.min(r.left, innerWidth - 340), bottom: innerHeight - r.top + 8 }), 220); };
+  const show = (el: HTMLElement) => { clearTimeout(timer.current); const r = el.getBoundingClientRect(); timer.current = setTimeout(() => setAt({ left: Math.max(12, Math.min(r.left + r.width / 2 - 146, innerWidth - 304)), bottom: innerHeight - r.top + 14 }), 450); };
   const hide = () => { clearTimeout(timer.current); timer.current = setTimeout(() => { setAt(null); setName(null); }, 160); };
   return (
     <span className="pill-box" onMouseEnter={(e) => show(e.currentTarget)} onMouseLeave={hide}>
       <button className={`pill${on ? " on" : ""}`} aria-pressed={on} onClick={() => { clearTimeout(timer.current); setAt(null); room.playCut(cut); }} data-testid={`cut-${n}`}>
-        {n < 10 && <kbd>{n}</kbd>}<b>{cut.name}</b><span className="num">{n === 1 ? `${plan.duration.toFixed(1)}s` : signed(plan.duration - main.duration)}</span>
+        <Digit n={n} /><b>{cut.name}</b><span className="num">{Math.round(plan.duration)}s</span>
       </button>
       {at && (
         <div className="card" style={{ position: "fixed", ...at }}>
           {name === null ? <p className="card-title">{cut.name}<span className="num">{clock(plan.duration)}</span></p>
             : <form onSubmit={(e) => { e.preventDefault(); room.renameCut(cut.id, name); setName(null); }}><input autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Cut name" /></form>}
           {cut.bet && <p className="bet">{cut.bet}</p>}
-          {on ? null : <><p className="card-sub">Compared with {s.cut?.name ?? "your mix"}, {signed(plan.duration - s.plan.duration)}</p><DiffLines g={s.g} from={s.plan} to={plan} /></>}
+          {on ? null : <><p className="card-sub">{signed(plan.duration - s.plan.duration)} against {s.cut?.name ?? "your mix"}</p><DiffLines g={s.g} from={s.plan} to={plan} /></>}
           {cut.origin !== "original" && <div className="card-row"><button className="link" onClick={() => setName(cut.name)}>Rename</button>{s.cuts.length > 1 && cut.origin !== "upload" && <button className="link" onClick={() => room.removeCut(cut.id)}>Take off the shelf</button>}</div>}
         </div>
       )}
@@ -121,7 +138,7 @@ function Pins() {
 }
 function Pin({ c, n, open, hold }: { c: Comment; n: number; open: boolean; hold: (el: HTMLElement | null) => void }) {
   return (
-    <button ref={hold} className={`pin${open ? " open" : ""}${c.x > 0.6 ? " flip" : ""}`} style={{ left: `${c.x * 100}%`, top: `${c.y * 100}%` }} onClick={() => { room.set({ focusComment: c.id, tab: "comments" }); }} aria-label={`Comment ${n}: ${c.text}`}>
+    <button ref={hold} className={`pin${open ? " open" : ""}${c.x > 0.6 ? " flip" : ""}`} style={{ left: `${c.x * 100}%`, top: `${c.y * 100}%` }} onClick={() => { room.set({ focusComment: c.id }); room.openTab("comments"); }} aria-label={`Comment ${n}: ${c.text}`}>
       <i>{n}</i><span><b>{c.author}</b>{c.text}</span>
     </button>
   );
@@ -136,7 +153,7 @@ function DraftBox() {
       <div>
         <textarea autoFocus rows={2} value={text} placeholder="What should change here?" onChange={(e) => setText(e.target.value)} data-testid="draft"
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); room.saveDraft(text); } if (e.key === "Escape") { e.stopPropagation(); room.startComment(false); } }} />
-        <p><span>{d.quote ? <>Pinned to <b>{`\u201c${d.quote}\u201d`}</b>, in every cut that keeps it</> : <>Pinned at {clock(d.at)}</>}</span><button type="submit" disabled={!text.trim()}>Save</button></p>
+        <p><span>{d.quote ? <>Pinned to <b>{`\u201c${d.quote}\u201d`}</b></> : <>Pinned at {clock(d.at)}</>}</span><button type="submit" disabled={!text.trim()}>Save</button></p>
       </div>
     </form>
   );

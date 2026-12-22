@@ -4,16 +4,16 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import first from "@/public/samples/default/first.json";
 import "./globals.css";
 
-const title = "altcuts", description = "A cutting room where every version of the edit stays alive. Press 1, 2 or 3 while the film plays, and the voice never stops.";
+const title = "altcuts", description = "One .cut file. Three models, three edits. Press 1, 2 or 3 while it plays.";
 const home = process.env.NEXT_PUBLIC_SITE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "http://localhost:3000");
 
 export const metadata: Metadata = {
   metadataBase: new URL(home),
   title, description, applicationName: title,
-  openGraph: { type: "website", siteName: title, title: "altcuts: every version of the edit stays alive", description, url: "/" },
-  twitter: { card: "summary_large_image", title: "altcuts: every version of the edit stays alive", description },
+  openGraph: { type: "website", siteName: title, title: "altcuts: three models, three edits, one .cut file", description, url: "/" },
+  twitter: { card: "summary_large_image", title: "altcuts: three models, three edits, one .cut file", description },
 };
-export const viewport: Viewport = { themeColor: "#09090b", colorScheme: "dark" };
+export const viewport: Viewport = { themeColor: "#0a0a0c", colorScheme: "dark" };
 
 /**
  * Runs before the app's own scripts. A new visitor gets the bundled film on its way at once.

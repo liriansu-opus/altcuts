@@ -1,20 +1,29 @@
 # altcuts
 
-**A cutting room where every version of the edit stays alive.**
+**One `.cut` file. Three models, three edits. Press `1` `2` `3` while it plays.**
 
-Editing software makes you choose. You pick one take and the others go quiet. In altcuts the film keeps playing while you press `1`, `2` or `3`, and each key is a different cut of the same story: another hook, another camera, another ending. The voice carries on from the word it was on.
+| Key | Cut | Length | Bets on |
+| --- | --- | --- | --- |
+| `1` | **Opus 5.6** | 34 s | Lets the full thesis breathe before the turn. |
+| `2` | **GPT 6.3 Astra** | 21 s | Cuts straight to the hook and drops every filler beat. |
+| `3` | **Gemini Neon** | 28 s | Leads with visual proof and light-table cutaways. |
 
-![The stage: a film playing above a map of every branch](docs/stage.png)
+![The stage: a film playing above three edits and a dotted map of every way through them](docs/stage.png)
+
+Editing software makes you choose. You pick one take and the others go quiet. Here every version stays alive in one file, and the voice carries on from the word it was on when you switch.
+
+The three demo edits were made by hand and named after models, to show what comparing models feels like. They are not recorded model output. To get real proposals from a model, see [Live AI](#live-ai-if-you-want-it).
 
 ## What you can do
 
 - **Switch cuts while the film plays.** The playhead lands on the same word in the other cut. If that line was cut, it goes to the nearest line that was kept and tells you what it skipped.
-- **See every option at once.** The map under the picture draws each branch to scale. Click one to make it live. Mark it Fire, Keep or Kill, with a reason. A slot with many options folds, and unfolds when you ask.
-- **Audition three at a time.** Three films run on one clock. Point at one to hear it, take the hook from one and the ending from another, and assemble a new cut.
+- **See every way through.** The map under the picture gives each model a lane and draws all 162 paths between them. Point at a branch to see what it adds and drops, click it to make it live, and mark it Fire, Keep or Kill.
+- **Audition three at a time.** Three films run on one clock. Point at one to hear it, take the hook from one and the end from another, and assemble a new cut.
+- **Open the drawer when you need it.** The transcript, proposals and comments wait at the side. Click a word to jump there, or bring back a line this cut left out.
 - **Comment on the picture.** A comment holds on to the word being said, so it finds its place in every cut that keeps the word.
 - **Ask for three bets.** A proposal says what it gambles on before anything is built. Building one adds branches next to yours and never replaces them.
 - **Close the tab.** Every change is kept in this browser, video included, and it is all there when you come back. **Reset** returns to the bundled film, and you can take that back too.
-- **Leave with real files, and come back with them.** `.cut`, FCPXML for Final Cut Pro and DaVinci Resolve, and MP4. **Open .cut**, or drop one on the window, brings back every branch, cut, comment and verdict.
+- **Leave with real files, and come back with them.** `.cut`, FCPXML for Final Cut Pro and DaVinci Resolve, and MP4. **Open .cut** in the `⋯` menu, or drop one on the window, brings back every branch, cut, comment and verdict.
 
 ## Run it
 
@@ -25,7 +34,7 @@ npm run dev
 
 Open http://localhost:3000. Node 22 or newer. Nothing else is needed.
 
-altcuts is made for a desktop screen, 1280 pixels wide or more.
+altcuts is at its best on a desktop screen, 1280 pixels wide or more. It works on a phone too.
 
 ## Keys
 
@@ -35,7 +44,9 @@ altcuts is made for a desktop screen, 1280 pixels wide or more.
 | `Space` | Play or pause |
 | `←` `→` | Previous or next line |
 | `S` / `G` | Stage / Audition Grid |
-| `C` | Pin a comment to the picture |
+| `T` / `P` | Transcript / Proposals |
+| `C` | Comments, and pin a new one to the picture |
+| `Esc` | Close what is open |
 | `M` | Sound on or off |
 
 ## The file is the project
@@ -43,14 +54,14 @@ altcuts is made for a desktop screen, 1280 pixels wide or more.
 Everything you do is written to a `.cut` file, the open format from [internetvin/cutfile](https://github.com/internetvin/cutfile). It is an ordinary SQLite 3 database with eight tables, and you can download it at any moment:
 
 ```sh
-sqlite3 alternate-cuts.cut "select id, active_option from nodes where kind = 'switch'"
+sqlite3 altcuts.cut "select id, active_option from nodes where kind = 'switch'"
 ```
 
-- Cuts are `switch` nodes. The bundled film has 5 switches and 162 possible films in one file.
+- Cuts are `switch` nodes. The bundled film has 5 switches, and 162 possible films in one file. GPT 6.3 Astra and Gemini Neon share an ending, so that switch has two options and the rest have three.
 - Comments are `revisions` rows, and verdicts use cutfile's own `human_signal`, so other cutfile tools can read both.
 - What altcuts adds (named cuts, labels, verdict reasons, pin positions) lives in `meta` under `io.altcuts.*`. No table or column is changed.
 
-Click **Inspect .cut** to see the tables, the tree and a JSON Patch log of each edit.
+Choose **Inspect .cut** in the `⋯` menu to see the tables, the tree and a JSON Patch log of each edit.
 
 ## Live AI, if you want it
 

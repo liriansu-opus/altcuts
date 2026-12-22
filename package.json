@@ -2,7 +2,7 @@
   "name": "altcuts",
   "version": "0.1.0",
   "private": true,
-  "description": "A cutting room where every version of the edit stays alive. Built on the open .cut format.",
+  "description": "One .cut file, three edits, and a key for each. A cutting room built on the open .cut format.",
   "license": "MIT",
   "type": "module",
   "engines": {

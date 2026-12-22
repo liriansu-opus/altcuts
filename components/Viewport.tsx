@@ -12,7 +12,7 @@ export const Poster = () => <img className="poster" src="/samples/default/poster
 /** One picture: the main deck, the B-roll deck, and the film's own live graphics on top. */
 export function Viewport({ index }: { index: number }) {
   const main = useRef<HTMLDivElement>(null), broll = useRef<HTMLDivElement>(null), frames = useRef(new Map<string, HTMLIFrameElement>());
-  const { g, sample, started, cut } = useRoom();
+  const { g, sample, started, cut, cuts } = useRoom();
 
   const cards = useMemo(() => [...g.assets.values()].filter((a) => a.kind === "code" && a.blob).map((a) => ({ id: a.id, html: (room.doc.blobText(a.blob!) ?? "") + BRIDGE })), [g.film.id, room.doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -36,7 +36,7 @@ export function Viewport({ index }: { index: number }) {
         <iframe key={c.id} title="Live graphic" tabIndex={-1} aria-hidden="true" sandbox="allow-scripts" srcDoc={c.html} style={{ visibility: "hidden" }}
           ref={(el) => { if (el) frames.current.set(c.id, el); else frames.current.delete(c.id); }} />
       ))}
-      {index === 0 && sample && !started && cut?.id === "full" && <Poster />}
+      {index === 0 && sample && !started && cut && cut.id === cuts[0].id && <Poster />}
     </div>
   );
 }

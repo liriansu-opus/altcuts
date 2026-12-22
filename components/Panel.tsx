@@ -11,12 +11,20 @@ import { useTick } from "./useTick.ts";
 
 const TABS: [Tab, string][] = [["transcript", "Transcript"], ["proposals", "Proposals"], ["comments", "Comments"]];
 
+/** The drawer. It stays for a moment after it closes, so it can be seen leaving. */
 export function Panel() {
-  const s = useRoom(), n = openComments(s.g).length;
+  const s = useRoom(), n = openComments(s.g).length, [here, setHere] = useState(s.drawer);
+  useEffect(() => {
+    if (s.drawer) { setHere(true); return; }
+    const t = setTimeout(() => setHere(false), 260);
+    return () => clearTimeout(t);
+  }, [s.drawer]);
+  if (!s.drawer && !here) return null;
   return (
-    <aside className="panel">
+    <aside className={`panel${s.drawer ? "" : " leaving"}`} inert={!s.drawer} data-testid="panel">
       <div className="tabs" role="tablist">
         {TABS.map(([id, name]) => <button key={id} role="tab" aria-selected={s.tab === id} onClick={() => room.set({ tab: id })}>{name}{id === "comments" && n > 0 && <span className="num">{n}</span>}</button>)}
+        <button className="icon-btn" onClick={() => room.set({ drawer: false })} aria-label="Close" title="Esc"><Icon name="close" size={14} /></button>
       </div>
       <div className="panel-body" key={s.tab}>{s.tab === "transcript" ? <Transcript /> : s.tab === "proposals" ? <Proposals /> : <Comments />}</div>
     </aside>

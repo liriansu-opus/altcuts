@@ -1,6 +1,6 @@
 {
-  "id": "alternate_cuts",
-  "title": "Alternate Cuts",
+  "id": "altcuts",
+  "title": "altcuts",
   "argument": "A cut is a guess. Keep every guess alive until you have seen them all.",
   "width": 1280,
   "height": 720,
@@ -8,19 +8,19 @@
   "crf": 29,
   "out": "public/samples/default",
   "assets": [
-    { "id": "hook_slow", "label": "Slow open, wide", "kind": "av", "file": "media/hook_slow.mp4", "words": "words/hook_slow.json", "source": "../../.footage/picture/hook_slow.mkv", "sound": "../../.footage/audio/hook_slow.wav" },
-    { "id": "hook_cold", "label": "Cold open, close", "kind": "av", "file": "media/hook_cold.mp4", "words": "words/hook_cold.json", "source": "../../.footage/picture/hook_cold.mkv", "sound": "../../.footage/audio/hook_cold.wav" },
-    { "id": "hook_show", "label": "Monitor wall", "kind": "av", "file": "media/hook_show.mp4", "words": "words/hook_show.json", "source": "../../.footage/picture/hook_show.mkv", "sound": "../../.footage/audio/hook_show.wav" },
+    { "id": "hook_slow", "label": "Opening, wide", "kind": "av", "file": "media/hook_slow.mp4", "words": "words/hook_slow.json", "source": "../../.footage/picture/hook_slow.mkv", "sound": "../../.footage/audio/hook_slow.wav" },
+    { "id": "hook_cold", "label": "Opening, close", "kind": "av", "file": "media/hook_cold.mp4", "words": "words/hook_cold.json", "source": "../../.footage/picture/hook_cold.mkv", "sound": "../../.footage/audio/hook_cold.wav" },
+    { "id": "hook_show", "label": "Opening, monitor wall", "kind": "av", "file": "media/hook_show.mp4", "words": "words/hook_show.json", "source": "../../.footage/picture/hook_show.mkv", "sound": "../../.footage/audio/hook_show.wav" },
     { "id": "body_vo", "label": "Main take, sound", "kind": "audio", "file": "media/body_vo.m4a", "words": "words/body.json", "source": "../../.footage/audio/body.wav" },
-    { "id": "body_a", "label": "Camera A, medium", "kind": "video", "file": "media/body_a.mp4", "source": "../../.footage/picture/body_a.mkv" },
-    { "id": "body_b", "label": "Camera B, close", "kind": "video", "file": "media/body_b.mp4", "source": "../../.footage/picture/body_b.mkv" },
-    { "id": "body_c", "label": "Camera C, side", "kind": "video", "file": "media/body_c.mp4", "source": "../../.footage/picture/body_c.mkv" },
+    { "id": "body_a", "label": "Main take, medium", "kind": "video", "file": "media/body_a.mp4", "source": "../../.footage/picture/body_a.mkv" },
+    { "id": "body_b", "label": "Main take, close", "kind": "video", "file": "media/body_b.mp4", "source": "../../.footage/picture/body_b.mkv" },
+    { "id": "body_c", "label": "Main take, side", "kind": "video", "file": "media/body_c.mp4", "source": "../../.footage/picture/body_c.mkv" },
     { "id": "fork_vo", "label": "Light table, sound", "kind": "audio", "file": "media/fork_vo.m4a", "words": "words/vo_fork.json", "source": "../../.footage/audio/vo_fork.wav" },
     { "id": "fork_wide", "label": "Light table, wide", "kind": "video", "file": "media/fork_wide.mp4", "source": "../../.footage/picture/fork_wide.mkv" },
     { "id": "fork_macro", "label": "Light table, macro", "kind": "video", "file": "media/fork_macro.mp4", "source": "../../.footage/picture/fork_macro.mkv" },
     { "id": "proof_snap", "label": "Five set-ups", "kind": "av", "file": "media/proof_snap.mp4", "words": "words/proof_snap.json", "source": "../../.footage/picture/proof_snap.mkv", "sound": "../../.footage/audio/proof_snap.wav" },
     { "id": "end_invite", "label": "Three keys", "kind": "av", "file": "media/end_invite.mp4", "words": "words/end_invite.json", "source": "../../.footage/picture/end_invite.mkv", "sound": "../../.footage/audio/end_invite.wav" },
-    { "id": "end_slam", "label": "Lights out", "kind": "av", "file": "media/end_slam.mp4", "words": "words/end_slam.json", "source": "../../.footage/picture/end_slam.mkv", "sound": "../../.footage/audio/end_slam.wav" },
+    { "id": "end_slam", "label": "Blackout", "kind": "av", "file": "media/end_slam.mp4", "words": "words/end_slam.json", "source": "../../.footage/picture/end_slam.mkv", "sound": "../../.footage/audio/end_slam.wav" },
     { "id": "broll_slate", "label": "Slate", "kind": "video", "file": "media/broll_slate.mp4", "source": "../../.footage/picture/broll_slate.mkv" },
     { "id": "broll_quiet", "label": "Three spotlights", "kind": "video", "file": "media/broll_quiet.mp4", "source": "../../.footage/picture/broll_quiet.mkv" }
   ],
@@ -29,9 +29,9 @@
       "switch": "sw_hook",
       "label": "Hook",
       "options": [
-        { "key": "slow", "label": "Slow open", "note": "Earns the line, then admits the trick.", "sound": "hook_slow", "picture": "hook_slow" },
-        { "key": "cold", "label": "Cold open", "note": "Same line, no run-up.", "sound": "hook_cold", "picture": "hook_cold" },
-        { "key": "show", "label": "Show the takes", "note": "Proof before the claim.", "sound": "hook_show", "picture": "hook_show" }
+        { "key": "opus", "label": "Opus 5.6", "note": "Earns the line, then admits the trick.", "sound": "hook_slow", "picture": "hook_slow" },
+        { "key": "gpt", "label": "GPT 6.3 Astra", "note": "Same line, no run-up.", "sound": "hook_cold", "picture": "hook_cold" },
+        { "key": "gemini", "label": "Gemini Neon", "note": "Proof before the claim.", "sound": "hook_show", "picture": "hook_show" }
       ]
     },
     {
@@ -39,18 +39,18 @@
       "label": "Body",
       "trunk": true,
       "options": [
-        { "key": "a", "label": "Camera A", "sound": "body_vo", "picture": "body_a", "lines": [ "decision", "quiet" ] },
-        { "key": "b", "label": "Camera B", "sound": "body_vo", "picture": "body_b", "lines": [ "decision", "quiet" ] },
-        { "key": "c", "label": "Camera C", "sound": "body_vo", "picture": "body_c", "lines": [ "decision", "quiet" ] }
+        { "key": "opus", "label": "Opus 5.6", "note": "Medium shot, with one cutaway.", "sound": "body_vo", "picture": "body_a", "lines": [ "decision", "quiet" ] },
+        { "key": "gpt", "label": "GPT 6.3 Astra", "note": "Close-up, no cutaways.", "sound": "body_vo", "picture": "body_b", "lines": [ "decision", "quiet" ] },
+        { "key": "gemini", "label": "Gemini Neon", "note": "Side angle, with one cutaway.", "sound": "body_vo", "picture": "body_c", "lines": [ "decision", "quiet" ] }
       ]
     },
     {
       "switch": "sw_proof",
       "label": "Proof",
       "options": [
-        { "key": "fork", "label": "Light table", "note": "Explains the idea with an object.", "sound": "fork_vo", "picture": "fork_wide" },
-        { "key": "macro", "label": "Macro", "note": "Same words, all texture.", "sound": "fork_vo", "picture": "fork_macro" },
-        { "key": "snap", "label": "Quick proof", "note": "Does it instead of explaining it.", "sound": "proof_snap", "picture": "proof_snap" }
+        { "key": "opus", "label": "Opus 5.6", "note": "Explains the idea with an object.", "sound": "fork_vo", "picture": "fork_wide" },
+        { "key": "gpt", "label": "GPT 6.3 Astra", "note": "Does it instead of explaining it.", "sound": "proof_snap", "picture": "proof_snap" },
+        { "key": "gemini", "label": "Gemini Neon", "note": "Same words, all texture.", "sound": "fork_vo", "picture": "fork_macro" }
       ]
     },
     {
@@ -58,29 +58,29 @@
       "label": "Turn",
       "trunk": true,
       "options": [
-        { "key": "a", "label": "Camera A", "sound": "body_vo", "picture": "body_a", "lines": [ "stop_asking", "argue" ] },
-        { "key": "b", "label": "Camera B", "sound": "body_vo", "picture": "body_b", "lines": [ "stop_asking", "argue" ] },
-        { "key": "c", "label": "Camera C", "sound": "body_vo", "picture": "body_c", "lines": [ "stop_asking", "argue" ] }
+        { "key": "opus", "label": "Opus 5.6", "note": "Medium shot, with the count on screen.", "sound": "body_vo", "picture": "body_a", "lines": [ "stop_asking", "argue" ] },
+        { "key": "gpt", "label": "GPT 6.3 Astra", "note": "Close-up, no graphics.", "sound": "body_vo", "picture": "body_b", "lines": [ "stop_asking", "argue" ] },
+        { "key": "gemini", "label": "Gemini Neon", "note": "Side angle, with the count on screen.", "sound": "body_vo", "picture": "body_c", "lines": [ "stop_asking", "argue" ] }
       ]
     },
     {
       "switch": "sw_ending",
-      "label": "Ending",
+      "label": "End",
       "options": [
-        { "key": "invite", "label": "Invitation", "note": "Hands the film to the viewer.", "sound": "end_invite", "picture": "end_invite", "tail": 0.95 },
-        { "key": "slam", "label": "Lights out", "note": "Three words, then dark.", "sound": "end_slam", "picture": "end_slam", "tail": 1.05 }
+        { "key": "opus", "label": "Opus 5.6", "note": "Hands the film to the viewer.", "sound": "end_invite", "picture": "end_invite", "tail": 0.95 },
+        { "key": "gpt_gemini", "label": "GPT 6.3 Astra + Gemini Neon", "note": "Three words, then dark. Both end here.", "sound": "end_slam", "picture": "end_slam", "tail": 1.05 }
       ]
     }
   ],
   "overlays": [
-    { "id": "broll_slate", "label": "Slate", "options": [ "sw_hook/slow" ], "asset": "broll_slate", "line": "three_times", "word": 1, "duration": 2.0 },
-    { "id": "broll_quiet", "label": "Three spotlights", "options": [ "sw_body/a", "sw_body/c" ], "asset": "broll_quiet", "line": "quiet", "word": 1, "duration": 2.5 },
+    { "id": "broll_slate", "label": "Slate", "options": [ "sw_hook/opus" ], "asset": "broll_slate", "line": "three_times", "word": 1, "duration": 2.0 },
+    { "id": "broll_quiet", "label": "Three spotlights", "options": [ "sw_body/opus", "sw_body/gemini" ], "asset": "broll_quiet", "line": "quiet", "word": 1, "duration": 2.5 },
     {
       "id": "card_count",
       "label": "162 films card",
       "options": [
-        "sw_turn/a",
-        "sw_turn/c"
+        "sw_turn/opus",
+        "sw_turn/gemini"
       ],
       "code": "card.html",
       "cache": "media/card.webm",
@@ -103,47 +103,47 @@
   ],
   "cuts": [
     {
-      "id": "full",
-      "name": "Full Story",
-      "bet": "People stay if you let the idea breathe.",
+      "id": "opus",
+      "name": "Opus 5.6",
+      "bet": "Lets the full thesis breathe before the turn.",
       "switches": {
-        "sw_hook": "slow",
-        "sw_body": "a",
-        "sw_proof": "fork",
-        "sw_turn": "a",
-        "sw_ending": "invite"
+        "sw_hook": "opus",
+        "sw_body": "opus",
+        "sw_proof": "opus",
+        "sw_turn": "opus",
+        "sw_ending": "opus"
       },
-      "render": "renders/full.mp4"
+      "render": "renders/opus-5-6.mp4"
     },
     {
-      "id": "punchy",
-      "name": "Punchy",
-      "bet": "One claim, one trick, out.",
+      "id": "gpt",
+      "name": "GPT 6.3 Astra",
+      "bet": "Cuts straight to the hook and drops every filler beat.",
       "switches": {
-        "sw_hook": "cold",
-        "sw_body": "b",
-        "sw_proof": "snap",
-        "sw_turn": "b",
-        "sw_ending": "slam"
+        "sw_hook": "gpt",
+        "sw_body": "gpt",
+        "sw_proof": "gpt",
+        "sw_turn": "gpt",
+        "sw_ending": "gpt_gemini"
       },
-      "render": "renders/punchy.mp4"
+      "render": "renders/gpt-6-3-astra.mp4"
     },
     {
-      "id": "visual",
-      "name": "Visual Proof",
-      "bet": "Show the takes first, then explain them.",
+      "id": "gemini",
+      "name": "Gemini Neon",
+      "bet": "Leads with visual proof and light-table cutaways.",
       "switches": {
-        "sw_hook": "show",
-        "sw_body": "c",
-        "sw_proof": "macro",
-        "sw_turn": "c",
-        "sw_ending": "slam"
+        "sw_hook": "gemini",
+        "sw_body": "gemini",
+        "sw_proof": "gemini",
+        "sw_turn": "gemini",
+        "sw_ending": "gpt_gemini"
       },
-      "render": "renders/visual.mp4"
+      "render": "renders/gemini-neon.mp4"
     }
   ],
   "comments": [
-    { "cut": "full", "slot": "sw_hook", "line": "survived", "word": 6, "x": 0.68, "y": 0.2, "author": "Mara", "text": "This is the line. Could one version open on it with no run-up at all?" },
-    { "cut": "full", "slot": "sw_turn", "line": "stop_asking", "word": 6, "x": 0.3, "y": 0.36, "author": "Jonah", "text": "The pause after this is long. Try a tighter one." }
+    { "cut": "opus", "slot": "sw_hook", "line": "survived", "word": 6, "x": 0.68, "y": 0.2, "author": "Mara", "text": "This is the line. Could one version open on it with no run-up at all?" },
+    { "cut": "opus", "slot": "sw_turn", "line": "stop_asking", "word": 6, "x": 0.3, "y": 0.36, "author": "Jonah", "text": "The pause after this is long. Try a tighter one." }
   ]
 }
