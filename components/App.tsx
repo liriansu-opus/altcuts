@@ -7,8 +7,9 @@ import { Inspector } from "./Inspector.tsx";
 import { Panel } from "./Panel.tsx";
 import { Stage } from "./Stage.tsx";
 import { TopBar } from "./TopBar.tsx";
+import { Poster } from "./Viewport.tsx";
 
-export function Cutroom() {
+export function App() {
   const s = useRoom(), [drag, setDrag] = useState(false);
   useEffect(() => { void room.boot(); }, []);
   useEffect(() => {
@@ -46,18 +47,39 @@ export function Cutroom() {
   }, []);
 
   if (s.status !== "ready") return (
-    <main className="boot">
-      <p className="wordmark">cutroom</p>
-      {s.status === "error" ? <p role="alert">{s.error} <button className="link strong" onClick={() => location.reload()}>Try again</button></p> : <div className="boot-bar"><i style={{ transform: `scaleX(${s.loaded[1] ? s.loaded[0] / s.loaded[1] : 0})` }} /></div>}
+    <main className="app view-stage boot">
+      <header className="top"><div className="top-left"><span className="wordmark">altcuts</span></div></header>
+      <section className="stage" aria-busy={s.status === "loading"}>
+        <div className="screen-row"><div className="screen" style={{ aspectRatio: 16 / 9, ["--ar" as string]: 16 / 9 }}><Poster /></div></div>
+        {s.status === "error" ? <p className="boot-error" role="alert">{s.error} <button className="link strong" onClick={() => location.reload()}>Try again</button></p> : <div className="boot-bar"><i /></div>}
+      </section>
+      <aside className="panel" />
     </main>
   );
   return (
-    <main className={`app view-${s.mode}`}>
+    <main className={`app view-${s.mode}`} data-saved={s.saved} data-started={s.started}>
       <TopBar />
       {s.mode === "stage" ? <><Stage /><Panel /></> : <Grid />}
       {s.inspector && <Inspector />}
-      {s.notice && <p className="toast" role="alert">{s.notice}<button onClick={() => room.set({ notice: null })} aria-label="Dismiss"><Icon name="close" size={14} /></button></p>}
-      {drag && <div className="dropzone"><p>Drop a video to get three cuts of it</p><small>Or a .cut file together with its media. Your video stays on this machine.</small></div>}
+      <div className="toasts">
+        {s.job && <JobCard />}
+        {s.notice && <p className="toast" role="alert" data-testid="notice"><span>{s.notice.text}</span>{s.notice.action && <button className="act" onClick={s.notice.action.run} data-testid="notice-action">{s.notice.action.label}</button>}<button onClick={() => room.set({ notice: null })} aria-label="Dismiss"><Icon name="close" size={14} /></button></p>}
+      </div>
+      {drag && <div className="dropzone"><p>Drop a video to get three cuts of it</p><small>Or a .cut file, to pick up where it left off. Your video stays on this machine.</small></div>}
     </main>
+  );
+}
+
+function JobCard() {
+  const { job } = useRoom();
+  if (!job) return null;
+  return (
+    <div className={`toast job${job.done ? " done" : ""}`} role="status" data-testid="job" data-done={!!job.done}>
+      {job.done && <Icon name="check" size={14} />}
+      <span>{job.label}</span>
+      {!job.done && job.progress !== null && <span className="num">{Math.round(job.progress * 100)}%</span>}
+      {!job.done && job.cancel && <button onClick={job.cancel}>Stop</button>}
+      {!job.done && <i className={job.progress === null ? "busy" : ""} style={job.progress === null ? undefined : { transform: `scaleX(${job.progress})` }} />}
+    </div>
   );
 }

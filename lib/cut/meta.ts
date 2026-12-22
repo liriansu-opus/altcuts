@@ -1,7 +1,7 @@
 import type { Comment, Graph, NamedCut, Revision, Slot, Verdict } from "./types.ts";
 
-/** Everything cutroom adds to a .cut file lives in `meta`, under this reverse-domain prefix. */
-export const NS = "io.cutroom.";
+/** Everything altcuts adds to a .cut file lives in `meta`, under this reverse-domain prefix. */
+export const NS = "io.altcuts.";
 export const KEY = {
   cuts: `${NS}cuts`,
   active: `${NS}active_cut`,
@@ -14,6 +14,8 @@ export const KEY = {
   pin: `${NS}pin`,
   hideWhenCut: `${NS}hide_when_cut`,
   sound: `${NS}sound`,
+  detected: `${NS}detected`,
+  take: `${NS}take`,
 } as const;
 
 const get = <T>(meta: Record<string, unknown>, key: string, fallback: T): T => (meta[key] as T | undefined) ?? fallback;
@@ -26,8 +28,10 @@ export const optionLabel = (g: Graph, sw: string, key: string) => {
   const node = optionsOf(g, sw).find((n) => n.optionKey === key);
   return node ? get<string>(node.meta, KEY.label, key) : key;
 };
-export const verdictOf = (meta: Record<string, unknown>) =>
-  get<{ tag: Verdict; reason?: string; at?: string } | null>(meta, KEY.verdict, null);
+export const verdictOf = (meta: Record<string, unknown>): { tag: Verdict; reason?: string; at?: string } | null => {
+  const own = get<{ tag: Verdict; reason?: string; at?: string } | null>(meta, KEY.verdict, null), other = meta.human_signal as { tag?: string; note?: string } | undefined;
+  return own ?? (other?.tag === "FIRE" || other?.tag === "KILL" ? { tag: other.tag, reason: other.note || undefined } : null);
+};
 export const optionNode = (g: Graph, sw: string, key: string) => optionsOf(g, sw).find((n) => n.optionKey === key);
 
 interface StoredComment { at?: [number, number]; switches?: Record<string, string>; resolved?: boolean }

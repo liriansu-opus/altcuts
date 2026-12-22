@@ -5,6 +5,7 @@
   "width": 1280,
   "height": 720,
   "fps": 24,
+  "crf": 29,
   "out": "public/samples/default",
   "assets": [
     { "id": "hook_slow", "label": "Slow open, wide", "kind": "av", "file": "media/hook_slow.mp4", "words": "words/hook_slow.json", "source": "../../.footage/picture/hook_slow.mkv", "sound": "../../.footage/audio/hook_slow.wav" },

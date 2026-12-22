@@ -3,8 +3,9 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { clock, signed } from "@/lib/cut/align.ts";
 import { previewProposal, type Proposal } from "@/lib/cut/assemble.ts";
 import { commentsOf, optionLabel, slotsOf } from "@/lib/cut/meta.ts";
+import { gap } from "@/lib/cut/transcript.ts";
 import type { Comment, Line } from "@/lib/cut/types.ts";
-import { labelOf, openComments, placeOf, room, useRoom, type AiConfig, type Provider, type Tab } from "@/lib/store.ts";
+import { labelOf, openComments, placeOf, room, useRoom, type AiAccount, type AiConfig, type Provider, type Tab } from "@/lib/store.ts";
 import { Icon } from "./icons.tsx";
 import { useTick } from "./useTick.ts";
 
@@ -41,7 +42,7 @@ function Transcript() {
   const tags = useMemo(() => {
     const m = new Map<string, { roll: string[]; notes: { c: Comment; n: number }[] }>(), get = (k: string) => m.get(k) ?? m.set(k, { roll: [], notes: [] }).get(k)!;
     for (const o of plan.overlays) if (o.event) get(o.event).roll.push(labelOf(o.meta, o.id));
-    openComments(g).forEach((c, i) => { const k = c.event && plan.lines.some((l) => l.words.some((w) => w.event === c.event)) ? c.event : c.line; if (k) get(k).notes.push({ c, n: i + 1 }); });
+    openComments(g).forEach((c, i) => { const at = placeOf(plan, c), k = at === null ? c.line : plan.lines.flatMap((l) => l.words).find((w) => w.start === at)?.event ?? c.line; if (k) get(k).notes.push({ c, n: i + 1 }); });
     return m;
   }, [g, plan]);
 
@@ -65,7 +66,10 @@ function Transcript() {
 
   return (
     <div className="script" ref={root} onWheel={() => { touched.current = performance.now(); }}>
-      {!text && <p className="note-box">This upload has no transcript yet. Phrases come from the silences between them, and cuts, comments and exports work on those.</p>}
+      {!text && plan.lines.length > 0 && (
+        <div className="note-box"><p>These phrases were found by listening for pauses. Double-click one to give it a name.</p>
+          <p>{room.canTranscribe ? <button className="link strong" disabled={!!s.job && !s.job.done} onClick={() => void room.transcribe()} data-testid="transcribe">Write down every word</button> : <button className="link strong" onClick={() => room.set({ tab: "proposals", settings: true, ai: s.ai ? { ...s.ai, provider: "openai" } : { provider: "openai", accounts: {}, remember: false } })} data-testid="transcribe-key">Add an OpenAI key to get every word</button>}<span className="dim"> The sound is sent, never the picture.</span></p></div>
+      )}
       {groups.map(({ slot, out }) => out.length > 0 && (
         <section key={slot.switch}>
           <h3>{slot.label}<span>{optionLabel(g, slot.switch, s.live[slot.switch])}</span></h3>
@@ -76,8 +80,8 @@ function Transcript() {
                 {line.words.length ? line.words.map((w, wi) => { const t = tags.get(w.event); return (
                   <Fragment key={wi}><button className="word" data-w={`${li}.${wi}`} onClick={() => room.seek(w.start + 0.005)}>{w.text}</button>
                     {t?.roll.map((r) => <span className="roll" key={r} title="Picture anchored to this word">{r}</span>)}
-                    {t?.notes.map(({ c, n }) => <button className="badge" key={c.id} title={c.text} onClick={() => room.set({ tab: "comments", focusComment: c.id })}>{n}</button>)}{" "}</Fragment>); })
-                  : <button className="word phrase" data-w={`${li}`} onClick={() => room.seek(line.start + 0.005)}>{line.text}<span className="num">{clock(line.start)}</span></button>}
+                    {t?.notes.map(({ c, n }) => <button className="badge" key={c.id} title={c.text} onClick={() => room.set({ tab: "comments", focusComment: c.id })}>{n}</button>)}{gap(w.text, line.words[wi + 1]?.text)}</Fragment>); })
+                  : <Phrase line={line} index={li} />}
                 {mine?.notes.map(({ c, n }) => <button className="badge" key={c.id} title={c.text} onClick={() => room.set({ tab: "comments", focusComment: c.id })}>{n}</button>)}
               </p>
             ) : (
@@ -90,9 +94,16 @@ function Transcript() {
   );
 }
 
+/** A stretch between two pauses. It can carry any title its owner gives it. */
+function Phrase({ line, index }: { line: Line; index: number }) {
+  const [name, setName] = useState<string | null>(null), save = () => { if (name !== null && name.trim() && name !== line.text) room.renameLine(line.asset, line.id, name); setName(null); };
+  if (name !== null) return <form className="rename" onSubmit={(e) => { e.preventDefault(); save(); }}><input autoFocus value={name} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setName(null); } }} aria-label="Phrase title" data-testid="phrase-name" /></form>;
+  return <><button className="word phrase" data-w={`${index}`} onClick={() => room.seek(line.start + 0.005)} onDoubleClick={() => setName(line.text)}>{line.text}<span className="num">{clock(line.start)}</span></button><button className="link rename-it" onClick={() => setName(line.text)} data-testid="rename-phrase">Rename</button></>;
+}
+
 // ---- proposals ----
 function Proposals() {
-  const s = useRoom(), [intent, setIntent] = useState(""), [settings, setSettings] = useState(false), live = room.liveProvider;
+  const s = useRoom(), [intent, setIntent] = useState(""), settings = s.settings, setSettings = (on: boolean) => room.set({ settings: on }), live = room.liveProvider;
   const comment = s.proposalFor ? commentsOf(s.g).find((c) => c.id === s.proposalFor) : null;
   return (
     <div className="proposals">
@@ -101,7 +112,7 @@ function Proposals() {
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void room.propose(intent); } }} />
         {s.composing ? <button type="button" className="btn wide" onClick={() => room.stop()}>Stop</button> : <button type="submit" className="btn solid wide" data-testid="propose">Propose 3 Alternate Cuts</button>}
         <p className="who">
-          {live ? <span>{live === "anthropic" ? "Claude" : "OpenAI"}, {s.ai?.key ? "with your key" : "from this server"}</span> : <span>Local Composer · <button type="button" className="link" onClick={() => setSettings(true)}>Add API key for live AI</button></span>}
+          {live ? <span>{live === "anthropic" ? "Claude" : "OpenAI"}, {room.ownKey ? "with your key" : "from this server"}</span> : <span>Local Composer · <button type="button" className="link" onClick={() => setSettings(true)}>Add API key for live AI</button></span>}
           <button type="button" className="link" onClick={() => setSettings(!settings)} aria-expanded={settings}><Icon name="gear" size={14} />AI Settings</button>
         </p>
       </form>
@@ -130,14 +141,24 @@ function ProposalCard({ p }: { p: Proposal }) {
   );
 }
 function AiSettings({ close }: { close: () => void }) {
-  const s = useRoom(), [v, setV] = useState<AiConfig>(s.ai ?? { provider: "anthropic", key: "", remember: false });
+  const s = useRoom(), [v, setV] = useState<AiConfig>(s.ai ?? { provider: "anthropic", accounts: {}, remember: false }), mine = v.accounts[v.provider] ?? { key: "" }, name = v.provider === "anthropic" ? "Anthropic" : "OpenAI";
+  const edit = (patch: Partial<AiAccount>) => setV({ ...v, accounts: { ...v.accounts, [v.provider]: { ...mine, ...patch } } });
+  const done = () => {
+    const accounts = Object.fromEntries(Object.entries(v.accounts).filter(([, a]) => a?.key.trim()).map(([p, a]) => [p, { key: a!.key.trim(), base: a!.base?.trim() || undefined, model: a!.model?.trim() || undefined }])) as AiConfig["accounts"];
+    room.setAi(Object.keys(accounts).length ? { ...v, accounts } : null);
+    close();
+  };
   return (
-    <form className="settings" onSubmit={(e) => { e.preventDefault(); room.setAi(v.key.trim() ? { ...v, key: v.key.trim() } : null); close(); }}>
+    <form className="settings" onSubmit={(e) => { e.preventDefault(); done(); }} data-testid="ai-settings">
       <div className="seg small" role="radiogroup" aria-label="Provider">{(["anthropic", "openai"] as Provider[]).map((p) => <button type="button" key={p} role="radio" aria-checked={v.provider === p} aria-selected={v.provider === p} onClick={() => setV({ ...v, provider: p })}>{p === "anthropic" ? "Anthropic" : "OpenAI"}</button>)}</div>
-      <input type="password" autoComplete="off" spellCheck={false} value={v.key} placeholder={`${v.provider === "anthropic" ? "Anthropic" : "OpenAI"} API key`} aria-label="API key" onChange={(e) => setV({ ...v, key: e.target.value })} />
+      <input type="password" autoComplete="off" spellCheck={false} value={mine.key} placeholder={`${name} API key`} aria-label="API key" onChange={(e) => edit({ key: e.target.value })} />
+      <div className="pair">
+        <input type="url" autoComplete="off" spellCheck={false} value={mine.base ?? ""} placeholder="Base URL (optional)" aria-label="Base URL" onChange={(e) => edit({ base: e.target.value })} />
+        <input type="text" autoComplete="off" spellCheck={false} value={mine.model ?? ""} placeholder="Model (optional)" aria-label="Model" onChange={(e) => edit({ model: e.target.value })} />
+      </div>
       <label><input type="checkbox" checked={v.remember} onChange={(e) => setV({ ...v, remember: e.target.checked })} />Remember in this browser</label>
-      <p>The key is sent with each request to this app&apos;s own server, used once, and never stored or logged there.</p>
-      <div className="card-row"><button type="submit" className="btn solid">Save</button>{s.ai && <button type="button" className="btn" onClick={() => { room.setAi(null); close(); }}>Forget key</button>}<button type="button" className="btn" onClick={close}>Cancel</button></div>
+      <p>{v.provider === "openai" ? "Writes proposals, and word timing for your own video. " : ""}The key stays in this tab unless you tick the box. It goes to this app&apos;s own server with each request, is used once, and is never stored, logged or written to the .cut.</p>
+      <div className="card-row"><button type="submit" className="btn solid">Save</button>{s.ai && <button type="button" className="btn" onClick={() => { room.setAi(null); close(); }}>Forget keys</button>}<button type="button" className="btn" onClick={close}>Cancel</button></div>
     </form>
   );
 }

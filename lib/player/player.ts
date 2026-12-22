@@ -55,22 +55,44 @@ export class Player {
     this.onCards?.(plan.overlays.filter((o) => o.leaves[0]?.kind === "code" && t >= o.start && t < o.end).map((o) => ({ id: o.id, asset: o.leaves[0].asset!, t: t - o.start, duration: o.end - o.start, params: o.leaves[0].params })));
   }
 
+  /** Everything this player needs to show and sound `plan` from `t` for the next `ahead` seconds. */
+  static needs(plan: Plan, t: number, ahead = 0.35): string[] {
+    const hit = (x: { start: number; end: number }) => x.end > t + 1e-3 && x.start < t + ahead;
+    return [
+      ...plan.segments.filter(hit).flatMap((s) => [s.picture?.asset, s.sound?.asset]),
+      ...plan.overlays.filter(hit).map((o) => (o.leaves[0]?.kind === "media" ? o.leaves[0].asset : null)),
+    ].filter((x): x is string => !!x);
+  }
+
+  private at = { t: 0, when: 0 };
+  private queued = new Set<string>();
   /** Schedule every remaining segment on the audio clock so joins are gapless. */
   schedule(t: number, when: number, fade = 0.012) {
     this.silence(fade, when);
-    const ctx = audioContext(), plan = this.plan;
-    if (!plan || ctx.state !== "running") return;
+    const ctx = audioContext();
+    if (!this.plan || ctx.state !== "running") return;
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(0, when); bus.gain.linearRampToValueAtTime(1, when + fade);
     bus.connect(this.out);
     this.bus = bus;
+    this.at = { t, when };
+    this.queued.clear();
+    this.fill();
+  }
+  /** Add segments whose sound has arrived since the last call. What is already playing is not touched. */
+  fill() {
+    const ctx = audioContext(), { plan, bus } = this;
+    if (!plan || !bus) return;
+    // After a late arrival the clock has moved on, so work out where it is now.
+    const late = ctx.currentTime - this.at.when, when = late > 0 ? ctx.currentTime + 0.01 : this.at.when, t = late > 0 ? this.at.t + late + 0.01 : this.at.t;
     for (const s of plan.segments) {
       const buf = s.sound && this.media.get(s.sound.asset)?.sound;
-      if (!s.sound || !buf || s.end <= t + 0.005) continue;
+      if (!s.sound || !buf || this.queued.has(s.id) || s.end <= t + 0.005) continue;
+      this.queued.add(s.id);
       const skip = Math.max(0, t - s.start), start = when + Math.max(0, s.start - t), len = s.end - s.start - skip;
       const node = ctx.createBufferSource(), edge = ctx.createGain();
       node.buffer = buf; node.playbackRate.value = s.sound.rate;
-      if (!skip) { edge.gain.setValueAtTime(0, start); edge.gain.linearRampToValueAtTime(1, start + 0.006); }
+      if (!skip || late > 0) { edge.gain.setValueAtTime(0, start); edge.gain.linearRampToValueAtTime(1, start + 0.006); }
       edge.gain.setValueAtTime(1, start + Math.max(0.006, len - 0.006)); edge.gain.linearRampToValueAtTime(0, start + len);
       node.connect(edge).connect(bus);
       node.start(start, s.sound.in + skip * s.sound.rate, len * s.sound.rate);

@@ -1,6 +1,9 @@
 import type { Database, SqlJsStatic } from "sql.js";
-import { KEY, activeCutOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
+import { segmentAt } from "./align.ts";
+import { KEY, NS, activeCutOf, commentsOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
 import { fromSec, r, sec, type R } from "./rational.ts";
+import { resolve, sourceLines } from "./resolve.ts";
+import { settle } from "./transcript.ts";
 import { APPLICATION_ID, SCHEMA_SQL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
 import type { Slice } from "./assemble.ts";
 import type { CutEvent, CutNode, Graph, Meta, NamedCut, NodeKind, Overlay, Switches, Verdict } from "./types.ts";
@@ -10,6 +13,7 @@ const SNAPSHOT_TABLES = ["assets", "events", "nodes", "overlays", "locks"] as co
 
 export type Row = Record<string, string | number | Uint8Array | null>;
 export interface PatchOp { op: "add" | "replace"; path: string; value: unknown }
+export interface SpokenLine { text: string; start: number; end: number; words: { text: string; start: number; end: number }[] }
 export interface LogEntry { id: number; at: string; label: string; patch: PatchOp[] }
 
 const json = (v: unknown): Meta => {
@@ -23,7 +27,7 @@ const uid = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toSt
 /** One open .cut file: a real SQLite database, edited in memory and exported byte for byte. */
 export class CutDoc {
   readonly log: LogEntry[] = [];
-  private seq = 0;
+  private get seq() { return this.log[0]?.id ?? 0; }
   private pending: PatchOp[] = [];
   readonly db: Database;
   private constructor(db: Database) {
@@ -39,7 +43,27 @@ export class CutDoc {
     if (id !== APPLICATION_ID) throw new Error("This SQLite file is not a .cut file (its application id is not CUT1).");
     const version = String(doc.rows("SELECT schema_version FROM film")[0]?.schema_version);
     if (version !== SCHEMA_VERSION) throw new Error(`Unsupported .cut version: ${version}`);
+    doc.adopt();
+    doc.fillIn();
     return doc;
+  }
+  /** Earlier builds kept the same keys under another `io.<name>.` prefix. Bring those files under this one. */
+  private adopt() {
+    const meta = json(this.rows("SELECT meta FROM film LIMIT 1")[0]?.meta);
+    if (KEY.slots in meta) return;
+    const old = Object.keys(meta).map((k) => /^(io\.[\w-]+\.)slots$/.exec(k)?.[1]).find((p) => p && Array.isArray(meta[`${p}slots`]) && Array.isArray(meta[`${p}cuts`]));
+    if (!old) return;
+    for (const t of TABLES) if (t !== "blobs") this.db.run(`UPDATE ${t} SET meta = replace(meta, ?, ?) WHERE instr(meta, ?)`, [`"${old}`, `"${NS}`, `"${old}`]);
+    this.db.run("UPDATE revisions SET snapshot_json = replace(snapshot_json, ?, ?)", [`"${old}`, `"${NS}`]);
+    this.db.run("VACUUM"); // or the old bytes stay behind in free pages
+  }
+  /** A .cut made by another tool has switches but no slots or named cuts. Read them off the tree. */
+  private fillIn() {
+    const g = this.graph(), patch: Meta = {}, plan = resolve(g);
+    if (!slotsOf(g).length && plan.switches.length) patch[KEY.slots] = plan.switches.map((s) => { const m = g.nodes.get(s.id)!.meta; return { switch: s.id, label: String(m[KEY.label] ?? m.title ?? s.id) }; });
+    if (!cutsOf(g).length) patch[KEY.cuts] = [{ id: "as-saved", name: "As saved", origin: "original", switches: Object.fromEntries(plan.switches.map((s) => [s.id, s.option])) } satisfies NamedCut];
+    if (Object.keys(patch).length) this.setMeta("film", g.film.id, patch);
+    this.pending = [];
   }
   static create(SQL: SqlJsStatic) {
     const db = new SQL.Database();
@@ -85,7 +109,7 @@ export class CutDoc {
       this.db.run("ROLLBACK");
       throw e;
     }
-    this.log.unshift({ id: ++this.seq, at: new Date().toISOString(), label, patch: this.pending });
+    this.log.unshift({ id: this.seq + 1, at: new Date().toISOString(), label, patch: this.pending });
     if (this.log.length > 200) this.log.length = 200;
     this.pending = [];
     return out;
@@ -236,7 +260,7 @@ export class CutDoc {
 
   addComment(c: { text: string; at: number; switches: Switches; x: number; y: number; event?: string | null; line?: string | null; quote?: string | null; cut?: string | null; author?: string }) {
     return this.edit(`Comment: ${c.text.slice(0, 40)}`, () => {
-      if (!json(this.rows("SELECT meta FROM film")[0].meta)[HEAD]) this.commit("Before first comment", "cutroom");
+      if (!json(this.rows("SELECT meta FROM film")[0].meta)[HEAD]) this.commit("Before first comment", "altcuts");
       return this.revision(c.text, c.author ?? "you", {
         comment: { at: [...fromSec(c.at)], switches: c.switches, resolved: false },
         [KEY.pin]: { x: +c.x.toFixed(4), y: +c.y.toFixed(4), event: c.event ?? undefined, line: c.line ?? undefined, quote: c.quote ?? undefined, cut: c.cut ?? undefined },
@@ -247,5 +271,37 @@ export class CutDoc {
     const meta = json(this.rows("SELECT meta FROM revisions WHERE id = ?", [id])[0]?.meta);
     if (!meta.comment) return;
     this.edit(resolved ? "Resolve comment" : "Reopen comment", () => this.setMeta("revisions", id, { comment: { ...(meta.comment as Meta), resolved } }));
+  }
+
+  /** Give a phrase or a line better words. Its time does not change. */
+  renameLine(asset: string, line: string, text: string) {
+    const hit = this.rows("SELECT id, label, meta FROM events WHERE asset_id = ? AND kind = 'caption'", [asset]).filter((e) => String(json(e.meta)[KEY.line] ?? e.id) === line);
+    if (!hit.length || hit.every((e) => e.label === text)) return;
+    this.edit(`Name a phrase: ${text.slice(0, 40)}`, () => {
+      for (const e of hit) {
+        this.db.run("UPDATE events SET label = ? WHERE id = ?", [text, String(e.id)]);
+        this.pending.push({ op: "replace", path: `/events/${e.id}/label`, value: text });
+      }
+    }, { author: "you" });
+  }
+  /** Replace the phrases of one take with real words. Cuts keep their times, comments move to the word they were on. */
+  applyTranscript(asset: string, said: SpokenLine[]) {
+    const g = this.graph(), old = sourceLines(g, asset), heard = [...g.events.values()].some((e) => e.asset === asset && e.meta[KEY.detected] === "silence"), lines = heard ? settle(said, old) : said, pad = (n: number) => String(n).padStart(4, "0");
+    const words = lines.flatMap((l, i) => l.words.map((w) => ({ ...w, line: `t${i + 1}` }))).map((w, i) => ({ ...w, id: `word_${asset}_${pad(i + 1)}` }));
+    if (!words.length) return;
+    this.edit(`Transcribe ${words.length} words`, () => {
+      const span = (x: { start: number; end: number }) => { const a = fromSec(x.start), b = fromSec(Math.max(x.end, x.start + 0.02)); return { in_num: a[0], in_den: a[1], out_num: b[0], out_den: b[1] }; };
+      this.db.run("DELETE FROM events WHERE asset_id = ? AND kind IN ('caption', 'word')", [asset]);
+      lines.forEach((l, i) => this.insert("events", { id: `line_${asset}_${pad(i + 1)}`, asset_id: asset, kind: "caption", label: l.text, ...span(l), meta: JSON.stringify({ [KEY.line]: `t${i + 1}` }) }));
+      for (const w of words) this.insert("events", { id: w.id, asset_id: asset, kind: "word", label: w.text, ...span(w), meta: JSON.stringify({ [KEY.line]: w.line }) });
+      this.pending = [{ op: "replace", path: `/events?asset_id=${asset}`, value: `${lines.length} lines, ${words.length} words` }];
+      for (const c of commentsOf(g)) {
+        const line = old.find((l) => l.id === c.line);
+        if (!line || c.at === null) continue;
+        const plan = resolve(g, c.switches), seg = segmentAt(plan, c.at), at = seg?.sound?.asset === asset ? seg.sound.in + (c.at - seg.start) * seg.sound.rate : line.start;
+        const w = words.findLast((x) => x.start <= at + 0.1) ?? words[0], pin = g.revisions.find((r) => r.id === c.id)!.meta[KEY.pin] as Meta;
+        this.setMeta("revisions", c.id, { [KEY.pin]: { ...pin, event: w.id, line: w.line, quote: w.text.replace(/[.,]+$/, "") } });
+      }
+    }, { author: "transcript" });
   }
 }

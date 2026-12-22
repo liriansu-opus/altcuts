@@ -31,14 +31,14 @@ const available = () => (process.env.VERCEL ? Promise.resolve(false) : (known ??
 export const GET = async () => Response.json({ ffmpeg: await available() });
 
 export async function POST(req: Request) {
-  if (!(await available())) return fail("Rendering a new mix needs ffmpeg. Run cutroom locally with ffmpeg on your PATH.", 501);
+  if (!(await available())) return fail("There is no ffmpeg on this server. Use Export MP4, which renders in the browser.", 501);
   // A page on another site must not be able to start renders on this machine.
   const site = req.headers.get("sec-fetch-site");
   if (site && site !== "same-origin" && site !== "none") return fail("Cross-site requests are not allowed.", 403);
   const form = await req.formData().catch(() => null), cut = form?.get("cut");
   if (!form || !(cut instanceof Blob)) return fail("Send the .cut file as form data.", 400);
 
-  const dir = await mkdtemp(join(tmpdir(), "cutroom-"));
+  const dir = await mkdtemp(join(tmpdir(), "altcuts-"));
   const clean = () => rm(dir, { recursive: true, force: true });
   try {
     const SQL = await initSqlJs();

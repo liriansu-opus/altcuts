@@ -1,6 +1,6 @@
 /**
  * Fails when something private is about to become public: key-shaped strings,
- * home directory paths, or any word listed in CUTROOM_PRIVATE_WORDS
+ * home directory paths, or any word listed in ALTCUTS_PRIVATE_WORDS
  * (comma separated, never committed). Reads every tracked or trackable file,
  * binaries included, plus the whole commit history.
  */
@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 const git = (...a) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 1 << 28 });
 const home = ["Users", "home"].map((d) => `/${d}/[a-z][\\w.-]+/`);
 const keys = ["s" + "k-[A-Za-z0-9]", "AI" + "za[A-Za-z0-9]", "gh" + "[pousr]_[A-Za-z0-9]{20}", "-----BEGIN [A-Z ]*PRIVATE"];
-const words = (process.env.CUTROOM_PRIVATE_WORDS ?? "").split(",").map((w) => w.trim()).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+const words = (process.env.ALTCUTS_PRIVATE_WORDS ?? "").split(",").map((w) => w.trim()).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 const re = new RegExp([...home, ...keys, ...words].join("|"), "gi");
 
 let hits = 0;

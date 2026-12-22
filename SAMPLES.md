@@ -1,25 +1,47 @@
 # Replacing the bundled film
 
-The film you see first is built from a manifest. Point the manifest at your own takes, run one command, and cutroom opens on your film.
+The film you see first stars a robot drawn for this project. Yours can take its place with one command.
+
+## The short way
+
+1. Record on anything. Say the opening two or three times, each time differently. Do one main take. Try two endings. Film a few silent shots.
+2. Put the files in one folder and name them by what they are:
+
+   | Name | Is | How many |
+   | --- | --- | --- |
+   | `hook-calm.mov`, `hook-loud.mov` | The same opening, said again | Two or more |
+   | `main-1.mov` | The main take | One or more |
+   | `end-soft.mov`, `end-hard.mov` | Endings | Optional |
+   | `broll-hands.mov` | Silent shots | Optional |
+
+3. Say where the words come from. The first one that exists is used:
+   - `hook-calm.json` next to `hook-calm.mov`, in any of the forms under [Transcripts](#transcripts)
+   - `whisper-cli` on your machine (`brew install whisper-cpp`), with `WHISPER_MODEL` set to a model file
+   - `OPENAI_API_KEY`, which sends the sound to OpenAI
+4. Run it. It needs [ffmpeg](https://ffmpeg.org).
+
+   ```sh
+   WHISPER_MODEL=~/models/ggml-small.bin npm run takes -- ~/Movies/my-shoot --title "My Film"
+   npm run dev
+   ```
+
+The command makes every take the same size and frame rate, writes down the words, gives a sentence the same id in every take that says it, hangs the silent shots on the longest sentences, writes `film.cut` and renders one MP4 per named cut. That shared id is what lets `1`, `2` and `3` land on the same word.
+
+Tall footage makes a tall film. `--size 1920x1080` sets another size, `--language zh` helps the transcriber, and `--plan` stops before any video is made.
+
+Now read `samples/mine/words/*.json` and fix what the transcriber misheard. Then change labels, bets and B-roll in `samples/mine/manifest.json`, and build again:
 
 ```sh
 npm run sample -- samples/mine/manifest.json
 ```
 
-The command makes every take the same size and frame rate, reads the transcripts, writes a real `film.cut`, and renders one MP4 per named cut. It needs [ffmpeg](https://ffmpeg.org).
+`samples/mine` is ignored by git. The takes in `public/samples/default` are not: they are what your visitors watch. To bring the robot back, run `git checkout -- public/samples/default && git clean -f public/samples/default`.
 
-To replace the film the app opens with, set `"out": "public/samples/default"` in your manifest.
-
-## What to record
-
-- The same opening said two or three different ways. These become the options of the first slot.
-- One main take, ideally from more than one camera.
-- Two endings.
-- A few silent shots to use as B-roll.
+Pressing a key feels instant once the takes are in memory, so keep the film short: a minute or two in all, and `public/samples/default/media` under about 15 MB. A higher `"crf"` in the manifest makes smaller files.
 
 ## The manifest
 
-`samples/default/manifest.json` is a complete example.
+Write one by hand when you want more than the short way gives, such as several cameras on one sound take. `samples/default/manifest.json` is a complete example.
 
 ```json
 {
@@ -62,9 +84,9 @@ To replace the film the app opens with, set `"out": "public/samples/default"` in
 
 `words` accepts word timings in any of these forms:
 
-- whisper.cpp JSON: `whisper-cli -m model.bin -f take.wav -oj -ml 1`
+- whisper.cpp JSON: `whisper-cli -m model.bin -f take.wav -ojf`
 - OpenAI `verbose_json` with word timestamps
-- cutroom's own files, as in `samples/default/words`
+- altcuts's own files, as in `samples/default/words`
 
 Lines from the first two are numbered `l1`, `l2` and so on.
 

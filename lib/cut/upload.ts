@@ -36,7 +36,9 @@ export function findPhrases(peaks: Float32Array, rate = 50): Phrase[] {
 const evenParts = (duration: number, n: number): Phrase[] =>
   Array.from({ length: n }, (_, i) => ({ start: (duration * i) / n + 0.01, end: (duration * (i + 1)) / n - 0.01, loud: 0 }));
 
-export function newFilmFromVideo(SQL: SqlJsStatic, v: { name: string; duration: number; width: number; height: number; hasSound: boolean; peaks: Float32Array | null }) {
+export function newFilmFromVideo(SQL: SqlJsStatic, v: { name: string; duration: number; width: number; height: number; hasSound: boolean; peaks: Float32Array | null; sha256?: string | null; take?: string }) {
+  // H.264 only takes even sizes.
+  const even = (x: number) => Math.max(2, Math.round(x / 2) * 2), width = even(v.width), height = even(v.height);
   let phrases = v.peaks ? findPhrases(v.peaks) : [];
   const spoken = phrases.length >= 3;
   if (!spoken) phrases = evenParts(v.duration, Math.max(3, Math.min(8, Math.round(v.duration / 4))));
@@ -69,16 +71,16 @@ export function newFilmFromVideo(SQL: SqlJsStatic, v: { name: string; duration: 
 
   const doc = CutDoc.create(SQL);
   doc.edit(`New film from ${v.name}`, () => {
-    doc.insert("film", { id: "film", root_node_id: "seq_film", width: v.width, height: v.height, fps_num: FPS[0], fps_den: FPS[1], meta: JSON.stringify({ title, [KEY.slots]: slots.map(({ switch: s, label }) => ({ switch: s, label })), [KEY.cuts]: cuts, [KEY.active]: "full" }) });
+    doc.insert("film", { id: "film", root_node_id: "seq_film", width, height, fps_num: FPS[0], fps_den: FPS[1], meta: JSON.stringify({ title, [KEY.slots]: slots.map(({ switch: s, label }) => ({ switch: s, label })), [KEY.cuts]: cuts, [KEY.active]: "full" }) });
     const d = fromSec(v.duration);
-    doc.insert("assets", { id: "source", kind: v.hasSound ? "av" : "video", uri: v.name, width: v.width, height: v.height, fps_num: FPS[0], fps_den: FPS[1], duration_num: d[0], duration_den: d[1], meta: JSON.stringify({ title: v.name, [KEY.label]: "Source" }) });
+    doc.insert("assets", { id: "source", kind: v.hasSound ? "av" : "video", uri: v.name, sha256: v.sha256 ?? null, width: v.width, height: v.height, fps_num: FPS[0], fps_den: FPS[1], duration_num: d[0], duration_den: d[1], meta: JSON.stringify({ title: v.name, [KEY.label]: "Source", [KEY.take]: v.take }) });
     phrases.forEach((p, i) => {
       const s = fromSec(p.start), e = fromSec(p.end), id = `phrase_${String(i + 1).padStart(3, "0")}`;
-      doc.insert("events", { id, asset_id: "source", kind: "caption", label: `${spoken ? "Phrase" : "Part"} ${i + 1}`, in_num: s[0], in_den: s[1], out_num: e[0], out_den: e[1], meta: JSON.stringify({ [KEY.line]: `p${i + 1}`, "io.cutroom.detected": spoken ? "silence" : "even-split" }) });
+      doc.insert("events", { id, asset_id: "source", kind: "caption", label: `${spoken ? "Phrase" : "Part"} ${i + 1}`, in_num: s[0], in_den: s[1], out_num: e[0], out_den: e[1], meta: JSON.stringify({ [KEY.line]: `p${i + 1}`, [KEY.detected]: spoken ? "silence" : "even-split" }) });
     });
     doc.insert("nodes", { id: "seq_film", kind: "sequence", meta: JSON.stringify({ title }) });
     slots.forEach((s, i) => doc.insert("nodes", { id: s.switch, parent_id: "seq_film", ord: i, kind: "switch", active_option: "as-shot", meta: JSON.stringify({ title: s.label, [KEY.label]: s.label }) }));
     for (const s of slots) for (const o of s.options) doc.addOption(doc.graph(), s.switch, { key: o.key, label: o.label, note: o.note, origin: "upload", slices: o.slices.filter((x) => x.out[0] / x.out[1] > x.in[0] / x.in[1]) });
-  }, { author: "cutroom" });
+  }, { author: "altcuts" });
   return { doc, spoken, phrases: n };
 }

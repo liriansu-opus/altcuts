@@ -27,7 +27,7 @@ export function Inspector() {
       ))}</ol>
       <div className="seg small" role="tablist"><button role="tab" aria-selected={view === "tree"} onClick={() => setView("tree")}>Film tree</button><button role="tab" aria-selected={view === "log"} onClick={() => setView("log")}>JSON Patch log<span className="num">{room.doc.log.length}</span></button></div>
       <div className="inspector-body">{view === "tree" ? <div className="tree"><Branch id={s.g.film.rootId} depth={0} on /></div> : <Log />}</div>
-      <footer><button className="btn solid wide" onClick={() => room.downloadCut()}><Icon name="down" size={14} />Download .cut</button><p>{ms > 0 ? `Last hot switch reached the screen in ${Math.round(ms)} ms. ` : ""}Open the file with <code>sqlite3</code>.</p></footer>
+      <footer><button className="btn solid wide" onClick={() => void room.downloadCut()}><Icon name="down" size={14} />Download .cut</button><p>{ms > 0 ? `Last hot switch reached the screen in ${Math.round(ms)} ms. ` : ""}Open the file with <code>sqlite3</code>.</p></footer>
     </aside>
   );
 }

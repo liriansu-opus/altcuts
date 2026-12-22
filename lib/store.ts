@@ -11,22 +11,32 @@ import { KEY, activeCutOf, commentsOf, cutsOf, optionLabel, optionsOf, slotsOf, 
 import { resolve } from "./cut/resolve.ts";
 import type { Comment, Graph, NamedCut, Plan, Switches, Verdict } from "./cut/types.ts";
 import { newFilmFromVideo } from "./cut/upload.ts";
-import { save, zip } from "./download.ts";
+import { save, sizeOf, zip } from "./download.ts";
+import { dropFilm, keyOf, loadFilm, loadTake, saveFilm, saveTake, type Saved } from "./persist.ts";
 import { Director } from "./player/director.ts";
-import { MediaLibrary, makeClip } from "./player/media.ts";
+import { MediaLibrary, PLAYABLE, get, makeClip, type Clip, type Source } from "./player/media.ts";
+import { Player } from "./player/player.ts";
 import { grabThumbs } from "./player/thumbs.ts";
 
 export type Mode = "stage" | "grid";
 export type Tab = "transcript" | "proposals" | "comments";
 export type Provider = "anthropic" | "openai";
 export interface Hud { id: number; text: string; strong?: string }
-export interface AiConfig { provider: Provider; key: string; remember: boolean }
+/** One entry per provider. `base` and `model` are optional and only ever travel with the person's own key. */
+export interface AiAccount { key: string; base?: string; model?: string }
+export interface AiConfig { provider: Provider; accounts: Partial<Record<Provider, AiAccount>>; remember: boolean }
+export interface Notice { text: string; action?: { label: string; run: () => void } }
+export interface Job { label: string; progress: number | null; done?: boolean; cancel?: () => void }
 export interface Draft { x: number; y: number; at: number; event: string | null; line: string | null; quote: string | null }
 export interface State {
   status: "loading" | "ready" | "error";
-  loaded: [number, number];
+  /** True once a decoded frame is on screen. The poster covers the picture until then. */
+  started: boolean;
+  /** Goes up when takes arrive, so waveforms and stills that need them are drawn again. */
+  arrived: number;
   error: string | null;
-  notice: string | null;
+  notice: Notice | null;
+  saved: "clean" | "saving" | "saved" | "failed";
   fileName: string;
   sample: boolean;
   g: Graph;
@@ -54,37 +64,55 @@ export interface State {
   env: Record<Provider, boolean>;
   ai: AiConfig | null;
   ffmpeg: boolean;
-  exporting: boolean;
+  job: Job | null;
   inspector: boolean;
+  settings: boolean;
 }
 
 const SAMPLE = "/samples/default/";
-const AI_STORE = "cutroom.ai";
+const AI_STORE = "altcuts.ai";
 let sqlite: Promise<SqlJsStatic> | null = null;
 const SQL = () => (sqlite ??= initSqlJs({ locateFile: () => "/sql-wasm.wasm" }));
 
 const empty: State = {
-  status: "loading", loaded: [0, 0], error: null, notice: null, fileName: "film.cut", sample: true,
+  status: "loading", started: false, arrived: 0, error: null, notice: null, saved: "clean", fileName: "film.cut", sample: true,
   g: null as unknown as Graph, cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
   mode: "stage", tab: "transcript", playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
   proposals: [], applied: {}, composing: false, composer: null, proposalNote: null, proposalFor: null,
-  env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, exporting: false, inspector: false,
+  env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, job: null, inspector: false, settings: false,
 };
+/** File names keep the letters of any language. */
+const fileSlug = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "film";
 const same = (a: Switches, b: Switches) => Object.keys(a).every((k) => a[k] === b[k]) && Object.keys(b).every((k) => k in a);
+const idle = (fn: () => void) => (typeof requestIdleCallback === "function" ? requestIdleCallback(fn, { timeout: 500 }) : setTimeout(fn, 1));
+const quiet = <T,>(p: Promise<T>, ms: number, otherwise: T) => Promise.race([p.catch(() => otherwise), new Promise<T>((ok) => setTimeout(() => ok(otherwise), ms))]);
+const assetsOf = (p: Plan) => [...p.segments.flatMap((s) => [s.picture?.asset, s.sound?.asset]), ...p.overlays.map((o) => o.leaves[0]?.asset)].filter((x): x is string => !!x);
+
+let bundle: Promise<Uint8Array> | null = null;
+const bundledFilm = () => (bundle ??= get(`${SAMPLE}film.cut.gz`).then(async (res) => {
+  if (!res.ok || !res.body) throw new Error("The bundled film could not be loaded.");
+  return new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+}).catch((e) => { bundle = null; throw e; }));
+
+interface Opening { doc: CutDoc; sources: Map<string, Source>; takes?: Record<string, string>; sample: boolean; clips?: Clip[]; saved?: Saved }
 
 class Room {
   state = empty;
   doc!: CutDoc;
   media = new MediaLibrary();
   director: Director | null = null;
-  /** The upload's own file, so exports can hand it back. */
   private abort: AbortController | null = null;
   private listeners = new Set<() => void>();
   private hudSeq = 0;
   private booted = false;
+  /** Asset id to its key in this browser's store. Empty for the bundled film. */
+  private takes: Record<string, string> = {};
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   set(patch: Partial<State>) { this.state = { ...this.state, ...patch }; for (const fn of this.listeners) fn(); }
+  tell(text: string, action?: Notice["action"]) { this.set({ notice: { text, action } }); }
+  /** Good news with a way back. It leaves on its own, unlike a problem. */
+  private tellOnce(text: string, action?: Notice["action"]) { this.tell(text, action); const { notice } = this.state; setTimeout(() => { if (this.state.notice === notice) this.set({ notice: null }); }, 10_000); }
 
   // ---- opening films ----
   async boot() {
@@ -92,43 +120,111 @@ class Room {
     this.booted = true;
     this.director = new Director(this.media);
     this.director.onPlaying = (playing) => this.set({ playing });
+    let redraw: ReturnType<typeof setTimeout> | undefined;
+    this.media.onArrive = () => {
+      this.director!.arrived();
+      redraw ??= setTimeout(() => { redraw = undefined; if (this.state.status === "ready") { this.set({ arrived: this.state.arrived + 1 }); void this.addThumbs(); } }, 120);
+    };
+    const flush = () => { if (this.keeping) void this.flush(); };
+    addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
     try {
-      const saved = localStorage.getItem(AI_STORE);
-      if (saved) this.set({ ai: { ...(JSON.parse(saved) as AiConfig), remember: true } });
+      const kept = localStorage.getItem(AI_STORE) ?? sessionStorage.getItem(AI_STORE);
+      if (kept) { const ai = JSON.parse(kept) as AiConfig; if (ai.accounts) this.set({ ai }); }
     } catch { /* private mode */ }
-    void fetch("/api/propose").then((r) => r.json()).then((env) => this.set({ env })).catch(() => {});
-    void fetch("/api/export-mp4").then((r) => r.json()).then((x) => this.set({ ffmpeg: !!x.ffmpeg })).catch(() => {});
     try {
-      const [sql, res] = await Promise.all([SQL(), fetch(`${SAMPLE}film.cut`)]);
-      if (!res.ok) throw new Error("The bundled film could not be loaded.");
-      this.doc = CutDoc.open(sql, new Uint8Array(await res.arrayBuffer()));
-      const missing = await this.media.load(this.doc.graph(), SAMPLE, (a, b) => this.set({ loaded: [a, b] }));
-      if (missing.length) throw new Error(`Missing media: ${missing.join(", ")}`);
-      this.enter("alternate-cuts.cut", true);
+      const saved = await quiet(loadFilm("current"), 2500, undefined);
+      if (!saved || !(await this.restore(saved))) await this.openSample();
       this.director.play();
     } catch (e) { this.set({ status: "error", error: (e as Error).message }); }
+    void fetch("/api/propose").then((r) => r.json()).then((env) => this.set({ env })).catch(() => {});
+    void fetch("/api/export-mp4").then((r) => r.json()).then((x) => this.set({ ffmpeg: !!x.ffmpeg })).catch(() => {});
+  }
+  private async openSample() {
+    const [sql, bytes] = await Promise.all([SQL(), bundledFilm()]), doc = CutDoc.open(sql, bytes), { sources } = await this.locate(doc.graph());
+    this.enter({ doc, sources, sample: true });
+  }
+  /** Bring back what this browser kept. Returns false when the takes are gone. */
+  private async restore(saved: Saved) {
+    try {
+      const doc = CutDoc.open(await SQL(), saved.bytes), { sources, missing } = await this.locate(doc.graph(), saved.media);
+      if (missing.length) { this.tell(`Your last film could not be reopened. This browser no longer holds ${missing[0]}.`); return false; }
+      doc.log.push(...saved.log);
+      this.enter({ doc, sources, takes: saved.media, sample: saved.sample, saved });
+      return true;
+    } catch { return false; }
+  }
+  /**
+   * Find a file for every take: the ones dropped now, then the ones this browser kept, then the bundled ones.
+   * Addresses inside a .cut are never fetched, since the file may come from anyone.
+   */
+  private async locate(g: Graph, takes: Record<string, string> = {}, local: File[] = []) {
+    const sources = new Map<string, Source>(), missing: string[] = [], list = [...g.assets.values()].filter((a) => a.uri && PLAYABLE.has(a.kind));
+    const base = (u: string) => u.split(/[\\/]/).at(-1)!, own = new Set(list.map((a) => a.uri!));
+    const bundled = [...own].some((u) => u.startsWith("media/")) ? new Set([...CutDoc.open(await SQL(), await bundledFilm()).graph().assets.values()].flatMap((a) => a.uri ?? [])) : new Set<string>();
+    for (const a of list) {
+      const file = local.find((f) => f.name === base(a.uri!)), key = takes[a.id] ?? (a.meta[KEY.take] as string | undefined) ?? a.sha256;
+      const kept = file ?? (bundled.has(a.uri!) || !key ? undefined : await loadTake(key));
+      if (kept) sources.set(a.id, { blob: kept });
+      else if (bundled.has(a.uri!)) sources.set(a.id, { url: SAMPLE + a.uri });
+      else missing.push(base(a.uri!));
+    }
+    return { sources, missing };
   }
 
-  private enter(fileName: string, sample: boolean) {
-    const g = this.doc.graph(), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? cuts[0];
+  private enter({ doc, sources, takes = {}, sample, clips, saved }: Opening) {
+    const g = doc.graph(), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? null, director = this.director!;
     const live = active?.switches ?? Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active ?? optionsOf(g, n.id)[0]?.optionKey ?? ""]));
-    this.set({ status: "ready", error: null, notice: null, fileName, sample, mode: "stage", tab: "transcript", draft: null, commenting: false, proposals: [], applied: {}, composer: null, proposalNote: null, proposalFor: null, hud: null, thumbs: new Map() });
-    this.refresh(live);
-    this.director!.setPlans([this.state.plan], 0);
-    void this.addThumbs();
+    director.pause();
+    const kept = this.media.reset(g, sources, clips);
+    if (!kept) for (const p of director.players) p?.reset();
+    this.doc = doc;
+    this.takes = takes;
+    this.slotStart = null;
+    this.abort?.abort();
+    const room = saved?.room;
+    this.set({
+      status: "ready", started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, cut: null, saved: saved ? "saved" : "clean",
+      mode: "stage", tab: (room?.tab as Tab) ?? "transcript", draft: null, commenting: false, focusComment: null, hud: null, composing: false, thumbs: new Map(),
+      proposals: room?.proposals ?? [], applied: room?.applied ?? {}, composer: room?.composer ?? null, proposalNote: room?.proposalNote ?? null, proposalFor: room?.proposalFor ?? null,
+    });
+    this.refresh(live, active?.id);
+    const at = saved ? Math.min(saved.time, Math.max(0, this.state.plan.duration - 0.5)) : 0;
+    director.onFirstFrame = () => { this.set({ started: true }); performance.mark("altcuts:first-frame"); };
+    director.setPlans([this.state.plan], at);
+    void this.loadTakes(at);
   }
+  /** What is on screen first, then where the number keys lead, then the rest. */
+  private async loadTakes(at: number) {
+    const { media, doc } = this, { plan, cuts, plans } = this.state, all = cuts.map((c) => plans.get(c.id)!);
+    await media.ensure(Player.needs(plan, at));
+    if (this.doc !== doc) return;
+    await media.fill([...all.slice(0, 9).flatMap((p) => Player.needs(p, 0)), ...assetsOf(plan), ...all.flatMap(assetsOf)]);
+    if (this.doc !== doc) return;
+    performance.mark("altcuts:all-takes");
+    void this.addThumbs(); // takes that were already here announce nothing
+    if (media.failed.length) this.tell(`${media.failed.length} ${media.failed.length === 1 ? "take" : "takes"} could not be loaded.`, { label: "Try again", run: () => { this.set({ notice: null }); void this.loadTakes(this.director!.transport.now()); } });
+  }
+
+  private drawing = false;
   private async addThumbs() {
-    const { g } = this.state, doc = this.doc, want = new Map<string, { asset: string; at: number }>();
-    for (const s of slotsOf(g)) for (const o of optionsOf(g, s.switch)) {
-      const id = `${s.switch}/${o.optionKey}`;
-      if (this.state.thumbs.has(id)) continue;
-      const p = resolve(g, { [s.switch]: o.optionKey! }), w = p.switches.find((x) => x.id === s.switch);
-      const seg = w && p.segments.find((x) => x.start >= w.start - 1e-6 && x.picture);
-      if (seg?.picture) want.set(id, { asset: seg.picture.asset, at: seg.picture.in + Math.min(1.2, (seg.end - seg.start) * 0.4) });
-    }
-    if (!want.size) return;
-    const got = await grabThumbs(this.media, want);
-    if (this.doc === doc) this.set({ thumbs: new Map([...this.state.thumbs, ...got]) });
+    if (this.drawing) return;
+    this.drawing = true;
+    try {
+      const { g } = this.state, doc = this.doc, want = new Map<string, { asset: string; at: number }>();
+      for (const s of slotsOf(g)) for (const o of optionsOf(g, s.switch)) {
+        const id = `${s.switch}/${o.optionKey}`;
+        if (this.state.thumbs.has(id)) continue;
+        const p = resolve(g, { [s.switch]: o.optionKey! }), w = p.switches.find((x) => x.id === s.switch);
+        const seg = w && p.segments.find((x) => x.start >= w.start - 1e-6 && x.picture);
+        if (seg?.picture && this.media.get(seg.picture.asset)) want.set(id, { asset: seg.picture.asset, at: seg.picture.in + Math.min(1.2, (seg.end - seg.start) * 0.4) });
+      }
+      if (!want.size) return;
+      const got = await grabThumbs(this.media, want);
+      if (this.doc === doc && got.size) this.set({ thumbs: new Map([...this.state.thumbs, ...got]) });
+      else if (this.doc === doc) return;
+    } finally { this.drawing = false; }
+    void this.addThumbs(); // more takes may have arrived meanwhile
   }
 
   async open(files: File[]) {
@@ -136,41 +232,104 @@ class Room {
     if (!file) return;
     try {
       const sql = await SQL();
-      this.director!.pause();
+      let next: Opening, said: [string, string?];
       if (/\.cut$/i.test(file.name)) {
-        const doc = CutDoc.open(sql, new Uint8Array(await file.arrayBuffer()));
-        const media = new MediaLibrary(), missing = await media.load(doc.graph(), SAMPLE, () => {}, new Map(files.filter((f) => f !== file).map((f) => [f.name, f])));
-        if (missing.length) { media.dispose(); throw new Error(`Drop the .cut together with its media. Missing: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? "…" : ""}`); }
-        this.swapMedia(media);
-        this.doc = doc;
-        this.enter(file.name, files.length === 1);
+        const doc = CutDoc.open(sql, new Uint8Array(await file.arrayBuffer())), g = doc.graph(), local = files.filter((f) => f !== file), { sources, missing } = await this.locate(g, {}, local);
+        if (missing.length) {
+          this.tell(`${file.name} needs its video: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? "\u2026" : ""}`, { label: "Choose it", run: () => { this.set({ notice: null }); void pickFiles("video/*,audio/*,image/*").then((more) => { if (more.length) void this.open([file, ...local, ...more]); }); } });
+          return;
+        }
+        const takes: Record<string, string> = {};
+        for (const [id, s] of sources) if ("blob" in s) takes[id] = await this.store(s.blob, g.assets.get(id)!.uri!, (g.assets.get(id)!.meta[KEY.take] as string | undefined) ?? null);
+        next = { doc, sources, takes, sample: !Object.keys(takes).length };
+        said = [`Opened ${file.name}`, `${cutsOf(g).length} cuts, ${commentsOf(g).length} comments`];
       } else if (file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(file.name)) {
-        this.set({ notice: `Reading ${file.name}` });
-        const info = await probe(file), clip = await makeClip("source", file, true);
-        const made = newFilmFromVideo(sql, { name: file.name, ...info, duration: info.duration, hasSound: !!clip.sound || file.size >= 400e6, peaks: clip.peaks });
-        const media = new MediaLibrary();
-        media.clips.set("source", clip);
-        this.swapMedia(media);
-        this.doc = made.doc;
-        this.enter(file.name.replace(/\.[^.]+$/, ".cut"), false);
-        this.say(made.spoken ? `Found ${made.phrases} phrases` : "No clear speech found, split evenly", "3 cuts ready");
+        this.set({ job: { label: `Listening to ${file.name}`, progress: null } });
+        const info = await probe(file), clip = await makeClip("source", file, true), sha256 = await keyOf(file), take = await this.store(file, file.name, sha256);
+        const made = newFilmFromVideo(sql, { name: file.name, ...info, hasSound: !!clip.sound || file.size >= 400e6, peaks: clip.peaks, sha256, take });
+        next = { doc: made.doc, sources: new Map([["source", { blob: file }]]), takes: { source: take }, sample: false, clips: [clip] };
+        said = [made.spoken ? `Found ${made.phrases} phrases` : "No clear speech found, split evenly", "3 cuts ready"];
       } else throw new Error("Drop a video, or a .cut file.");
+      this.set({ job: null });
+      const back = await this.setAside();
+      this.enter(next);
+      this.keep();
+      this.say(...said);
+      if (back) this.tellOnce(`Opened ${file.name}. Your last film is kept.`, back);
       this.director!.play();
-    } catch (e) { this.set({ notice: (e as Error).message || "This file could not be opened." }); }
+    } catch (e) { this.set({ job: null }); this.tell((e as Error).message || "This file could not be opened."); }
   }
-  private swapMedia(next: MediaLibrary) {
-    for (const p of this.director!.players) p?.reset();
-    this.media.dispose();
-    this.media.clips.clear();
-    for (const [k, v] of next.clips) this.media.clips.set(k, v);
+  /** Put one take in this browser's store. A full disk must not stop anyone from editing. */
+  private async store(blob: Blob, name: string, key: string | null) {
+    const id = key ?? (await keyOf(blob)) ?? `take-${crypto.randomUUID?.() ?? Date.now().toString(36)}`;
+    await saveTake(id, blob, name).catch(() => { this.full = true; });
+    return id;
+  }
+  private full = false;
+
+  // ---- keeping the film in this browser ----
+  private keeping: ReturnType<typeof setTimeout> | undefined;
+  private lastKeep = -1e9;
+  private writing: Promise<void> = Promise.resolve();
+  private snapshot(): Saved {
+    const { tab, proposals, applied, composer, proposalNote, proposalFor, sample } = this.state;
+    return { bytes: this.doc.export(), sample, media: this.takes, log: this.doc.log.slice(0, 200), time: this.director!.transport.now(), room: { tab, proposals, applied, composer, proposalNote, proposalFor }, at: Date.now() };
+  }
+  /** Something changed. Write it soon, and at most about twice a second. */
+  keep() {
+    if (this.state.saved !== "saving") this.set({ saved: "saving" });
+    if (this.keeping) return;
+    const mine = (this.keeping = setTimeout(() => idle(() => { if (this.keeping === mine) void this.flush(); }), Math.max(80, 600 - (performance.now() - this.lastKeep))));
+  }
+  private flush() {
+    clearTimeout(this.keeping);
+    this.keeping = undefined;
+    this.lastKeep = performance.now();
+    const film = this.snapshot();
+    return (this.writing = this.writing.then(() => saveFilm("current", film)).then(
+      () => { if (!this.keeping) this.set({ saved: this.full ? "failed" : "saved" }); if (this.full) throw new Error("full"); },
+    ).catch(() => {
+      if (this.state.saved === "failed" && this.warned) return;
+      this.warned = true;
+      this.set({ saved: "failed" });
+      this.tell("This browser has no room to keep the film. Download the .cut before you close the tab.");
+    }));
+  }
+  private warned = false;
+  /** Keep the open film as the previous one, so opening another can be taken back. */
+  private async setAside(): Promise<Notice["action"] | undefined> {
+    clearTimeout(this.keeping);
+    this.keeping = undefined;
+    await this.writing;
+    if (this.state.status !== "ready" || this.state.saved === "clean") return undefined;
+    try { await saveFilm("previous", this.snapshot()); } catch { return undefined; }
+    return { label: "Go back", run: () => void this.goBack() };
+  }
+  private async goBack() {
+    const film = await loadFilm("previous");
+    if (!film || !(await this.restore(film))) return this.tell("The last film is no longer here.");
+    this.set({ notice: null });
+    this.keep();
+    this.director!.play();
+  }
+  async reset() {
+    try {
+      const back = await this.setAside();
+      await dropFilm("current");
+      await this.openSample();
+      this.tellOnce("Back to the bundled film.", back);
+      this.director!.play();
+    } catch (e) { this.tell((e as Error).message); }
   }
 
   /** Re-read the database and keep `live` playing. */
-  private refresh(live: Switches = this.state.live) {
+  private refresh(live: Switches = this.state.live, prefer = this.state.cut?.id) {
     const g = this.doc.graph(), cuts = cutsOf(g), plans = new Map(cuts.map((c) => [c.id, resolve(g, c.switches)]));
-    const prefer = this.state.cut?.id, cut = cuts.find((c) => c.id === prefer && same(c.switches, live)) ?? cuts.find((c) => same(c.switches, live)) ?? null;
+    const cut = cuts.find((c) => c.id === prefer && same(c.switches, live)) ?? cuts.find((c) => same(c.switches, live)) ?? null;
     this.set({ g, cuts, plans, live, cut, plan: cut ? plans.get(cut.id)! : resolve(g, live) });
   }
+  /** After an edit: read the file again and keep it. */
+  private edited(live?: Switches) { this.refresh(live); this.keep(); }
 
   // ---- switching ----
   private hudTimer: ReturnType<typeof setTimeout> | undefined;
@@ -179,19 +338,28 @@ class Room {
     this.set({ hud: { id: ++this.hudSeq, text, strong } });
     this.hudTimer = setTimeout(() => this.set({ hud: null }), 3200);
   }
+  private turn = 0;
   private go(live: Switches, cut: NamedCut | null, message?: (l: Landing, to: number) => [string, string?]) {
-    const { state, director } = this, from = state.plan, t = director!.transport.now();
+    const { state, director, doc } = this, from = state.plan, t = director!.transport.now(), turn = ++this.turn;
     if (same(live, state.live)) {
-      if (cut && cut.id !== state.cut?.id) { this.set({ cut }); this.doc.setSwitches(live, cut.id); this.refresh(live); }
+      if (cut && cut.id !== state.cut?.id) { this.set({ cut }); this.doc.setSwitches(live, cut.id); this.edited(live); }
       return;
     }
     const next = resolve(state.g, live), land = findSame(from, t, next);
-    // Picture and sound first, bookkeeping after: the switch must not wait for the database.
-    if (state.mode === "stage") director!.setPlans([next], land.time, t);
-    else director!.transport.pin(land.time);
+    if (state.mode === "stage") {
+      // The take may still be on its way. Keep playing this cut until the other one can be shown.
+      const need = director!.needs([next], land.time);
+      if (need.length) {
+        this.say(`Loading ${cut?.name ?? "that take"}`);
+        void this.media.ensure(need).then(() => { if (turn === this.turn && this.doc === doc) this.go(live, cut, message); });
+        return;
+      }
+      // Picture and sound first, bookkeeping after: the switch must not wait for the database.
+      director!.setPlans([next], land.time, t);
+    } else director!.transport.pin(land.time);
     this.set({ live, cut, plan: next });
     this.doc.setSwitches(live, cut?.id ?? null);
-    this.refresh(live);
+    this.edited(live);
     if (message) this.say(...message(land, land.time));
   }
   playCut(cut: NamedCut) {
@@ -219,20 +387,20 @@ class Room {
     for (let i = 2; used.has(title); i++) title = `${name ?? "Assembled"} ${i}`;
     const bet = slotsOf(g).map((s) => `${s.label}: ${optionLabel(g, s.switch, switches[s.switch])}`).join(", ");
     const cut = this.doc.edit(`Save cut: ${title}`, () => this.doc.saveCut({ name: title, switches: { ...switches }, bet, origin: "assembled" }), { author: "you" });
-    this.refresh(live);
+    this.edited(live);
     this.playCut(this.state.cuts.find((c) => c.id === cut.id)!);
     this.say(`${title} saved to the .cut file`, `press ${this.state.cuts.length}`);
     return cut;
   }
   renameCut(id: string, name: string) {
-    if (name.trim()) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.refresh(); }
+    if (name.trim()) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
   }
-  removeCut(id: string) { this.doc.removeCut(id); this.refresh(); }
+  removeCut(id: string) { this.doc.removeCut(id); this.edited(); }
 
   verdict(sw: string, key: string, tag: Verdict | null, reason = "") {
     const { g, live } = this.state, label = optionLabel(g, sw, key);
     this.doc.setVerdict(sw, key, tag, reason);
-    this.refresh();
+    this.edited();
     if (tag === "KILL" && live[sw] === key) {
       const next = optionsOf(this.state.g, sw).find((o) => o.optionKey !== key && verdictOf(o.meta)?.tag !== "KILL");
       if (next) { this.branch(sw, next.optionKey!); this.say(`Killed ${label}`, `now on ${optionLabel(this.state.g, sw, next.optionKey!)}`); return; }
@@ -269,9 +437,9 @@ class Room {
     if (!d || !text.trim()) return;
     const id = this.doc.addComment({ text: text.trim(), at: d.at, switches: live, x: d.x, y: d.y, event: d.event, line: d.line, quote: d.quote, cut: cut?.id ?? null });
     this.set({ draft: null, commenting: false, focusComment: id, tab: "comments" });
-    this.refresh();
+    this.edited();
   }
-  resolveComment(id: string, done: boolean) { this.doc.setCommentResolved(id, done); this.refresh(); }
+  resolveComment(id: string, done: boolean) { this.doc.setCommentResolved(id, done); this.edited(); }
   jumpToComment(c: Comment) {
     const place = placeOf(this.state.plan, c);
     this.set({ focusComment: c.id, mode: "stage" });
@@ -281,21 +449,34 @@ class Room {
   }
 
   // ---- proposals ----
-  get liveProvider(): Provider | null { const { ai, env } = this.state; return ai?.key ? ai.provider : env.anthropic ? "anthropic" : env.openai ? "openai" : null; }
+  private account(p: Provider) { const a = this.state.ai?.accounts[p]; return a?.key ? a : null; }
+  get liveProvider(): Provider | null { const { ai, env } = this.state; return ai && this.account(ai.provider) ? ai.provider : env.anthropic ? "anthropic" : env.openai ? "openai" : null; }
+  get ownKey() { const p = this.liveProvider; return !!p && !!this.account(p); }
+  /** Word timing is an OpenAI-style endpoint, whatever model writes the proposals. */
+  get canTranscribe() { return !!this.account("openai") || this.state.env.openai; }
+  private keyHeaders(p: Provider, model = true): Record<string, string> {
+    const a = this.account(p);
+    return a ? { "x-model-key": a.key, ...(a.base ? { "x-model-base": a.base } : {}), ...(model && a.model ? { "x-model-name": a.model } : {}) } : {};
+  }
+  /** Keys live in this tab, or in this browser when asked. They never enter the .cut or the saved film. */
   setAi(ai: AiConfig | null) {
-    try { if (ai?.remember) localStorage.setItem(AI_STORE, JSON.stringify({ provider: ai.provider, key: ai.key })); else localStorage.removeItem(AI_STORE); } catch { /* private mode */ }
+    try {
+      localStorage.removeItem(AI_STORE); sessionStorage.removeItem(AI_STORE);
+      if (ai) (ai.remember ? localStorage : sessionStorage).setItem(AI_STORE, JSON.stringify(ai));
+    } catch { /* private mode */ }
     this.set({ ai });
   }
   stop() { this.abort?.abort(); }
   async propose(intent: string, comment: Comment | null = null) {
     this.abort?.abort();
-    const { g, cut, cuts, live, ai } = this.state, provider = this.liveProvider;
+    const { g, cut, cuts, live } = this.state, provider = this.liveProvider;
     // Proposals build on a named cut, so an unsaved mix is kept first.
     const base = cut ?? this.keepMix(live, "Mix") ?? cuts[0];
     this.set({ tab: "proposals", proposals: [], proposalNote: null, proposalFor: comment?.id ?? null, composing: true, composer: provider ? (provider === "anthropic" ? "Claude" : "OpenAI") : "Local Composer" });
     const local = (note: string | null) => {
       const list = composeLocally(this.state.g, base.id, intent, comment);
       this.set({ proposals: list, composing: false, composer: "Local Composer", proposalNote: note ?? (list.length ? null : "Every move the Local Composer knows is already on the shelf.") });
+      this.keep();
     };
     if (!provider) return local(null);
     const abort = (this.abort = new AbortController());
@@ -306,7 +487,7 @@ class Room {
     };
     try {
       const res = await fetch("/api/propose", {
-        method: "POST", signal: abort.signal, headers: { "content-type": "application/json", ...(ai?.key ? { "x-model-key": ai.key } : {}) },
+        method: "POST", signal: abort.signal, headers: { "content-type": "application/json", ...this.keyHeaders(provider) },
         body: JSON.stringify({ provider, intent, film: filmBrief(this.state.g, base.id, comment) }),
       });
       if (!res.ok || !res.body) throw new Error((await res.json().catch(() => null))?.error ?? `The model answered ${res.status}`);
@@ -324,16 +505,18 @@ class Room {
       add(buf);
       if (!this.state.proposals.length) throw new Error("The model proposed nothing that matches the filmed lines.");
       this.set({ composing: false });
+      this.keep();
     } catch (e) {
       if (abort.signal.aborted) { if (this.abort === abort) this.set({ composing: false }); return; }
-      if (this.state.proposals.length) this.set({ composing: false, proposalNote: (e as Error).message });
+      const n = this.state.proposals.length;
+      if (n) { this.set({ composing: false, proposalNote: `The answer broke off, so there ${n === 1 ? "is one bet" : `are ${n} bets`} instead of three. ${(e as Error).message}` }); this.keep(); }
       else local(`${(e as Error).message} These came from the Local Composer instead.`);
     }
   }
   accept(p: Proposal) {
     const cut = applyProposal(this.doc, p);
     this.set({ applied: { ...this.state.applied, [p.id]: cut.id } });
-    this.refresh();
+    this.edited();
     this.setMode("stage");
     this.go({ ...cut.switches }, this.state.cuts.find((c) => c.id === cut.id)!);
     this.seekToNews(p);
@@ -347,37 +530,101 @@ class Room {
     if (!this.state.playing) this.director!.play();
   }
 
-  // ---- out ----
-  private stem() { return `${String(this.state.g.film.meta.title ?? "film")}-${this.state.cut?.name ?? "mix"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); }
-  downloadCut() { save(new Blob([this.doc.export() as Uint8Array<ArrayBuffer>], { type: "application/vnd.sqlite3" }), this.state.fileName); }
-  private fcpxml() { return toFcpxml(this.state.g, this.state.plan, this.state.cut?.name ?? "Mix"); }
-  exportFcpxml() { save(new Blob([this.fcpxml()], { type: "application/xml" }), `${this.stem()}.fcpxml`); }
-  async exportPackage() {
-    const xml = this.fcpxml(), files: [string, Uint8Array][] = [[`${this.stem()}.fcpxml`, new TextEncoder().encode(xml)]];
-    for (const a of this.state.g.assets.values()) {
-      const clip = a.uri && this.media.get(a.id);
-      if (clip && xml.includes(`./${encodeURI(a.uri!)}"`)) files.push([a.uri!, new Uint8Array(await clip.blob.arrayBuffer())]);
-    }
-    save(zip(files), `${this.stem()}.zip`);
+  // ---- words for an upload ----
+  renameLine(asset: string, line: string, text: string) { if (text.trim()) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
+  /** The take that could get a transcript: it has sound, phrases, and no words yet. */
+  get wordless(): string | null {
+    const { g, plan } = this.state;
+    if (!g || plan.lines.some((l) => l.words.length)) return null;
+    return plan.lines[0]?.asset ?? null;
   }
-  get prerendered() { const { sample, cut } = this.state; return sample && cut?.render ? SAMPLE + cut.render : null; }
-  async exportMp4() {
-    if (this.prerendered) { save(this.prerendered, `${this.stem()}.mp4`); return; }
-    if (!this.state.ffmpeg || this.state.exporting) return;
-    this.set({ exporting: true });
+  async transcribe() {
+    const asset = this.wordless, sound = asset && this.media.get(asset);
+    if (!asset || this.state.job) return;
+    if (!sound || !sound.sound || !sound.peaks) return this.tell("The sound of this take is not in memory, so it cannot be transcribed.");
+    const doc = this.doc, abort = new AbortController(), cancel = () => abort.abort();
+    this.set({ job: { label: "Writing down the words", progress: 0, cancel } });
     try {
+      const { transcribe } = await import("./transcribe.ts");
+      const lines = await transcribe(sound.sound, sound.peaks, this.keyHeaders("openai", false), (p) => this.set({ job: { label: "Writing down the words", progress: p, cancel } }), abort.signal);
+      if (this.doc !== doc) return;
+      if (!lines.length) throw new Error("The transcript came back empty. Is anyone speaking?");
+      this.doc.applyTranscript(asset, lines);
+      this.edited();
+      this.finish("Transcript ready", `${lines.reduce((n, l) => n + l.words.length, 0)} words`);
+    } catch (e) { this.set({ job: null }); if (!abort.signal.aborted) this.tell((e as Error).message); }
+  }
+
+  // ---- out ----
+  private jobTimer: ReturnType<typeof setTimeout> | undefined;
+  private finish(label: string, detail?: string) {
+    clearTimeout(this.jobTimer);
+    const job: Job = { label: detail ? `${label}, ${detail}` : label, progress: 1, done: true };
+    this.set({ job });
+    this.jobTimer = setTimeout(() => { if (this.state.job === job) this.set({ job: null }); }, 4200);
+  }
+  /** Every export goes through here: it says what it is doing, and it never fails in silence. */
+  private async out(name: string, label: string, make: (progress: (p: number | null) => void, signal: AbortSignal) => Promise<Blob | { blob: Blob; note?: string }>) {
+    if (this.state.job && !this.state.job.done) return;
+    const abort = new AbortController(), show = (progress: number | null) => this.set({ job: { label, progress, cancel: () => abort.abort() } });
+    clearTimeout(this.jobTimer);
+    show(null);
+    try {
+      const made = await make(show, abort.signal), { blob, note } = made instanceof Blob ? { blob: made, note: undefined } : made;
+      if (abort.signal.aborted) throw new Error("Stopped");
+      if (!blob.size) throw new Error("The export came out empty.");
+      save(blob, name);
+      this.finish(name, note ? `${sizeOf(blob.size)}. ${note}` : sizeOf(blob.size));
+    } catch (e) {
+      this.set({ job: null });
+      if (!abort.signal.aborted) this.tell(`${name} was not made. ${(e as Error).message}`);
+    }
+  }
+  private get project() { return fileSlug(String(this.state.g.film.meta.title ?? "film")); }
+  private get stem() { return `${this.project}-${fileSlug(this.state.cut?.name ?? "mix")}`; }
+  downloadCut() { return this.out(this.state.fileName, "Writing the .cut", async () => new Blob([this.doc.export() as Uint8Array<ArrayBuffer>], { type: "application/vnd.sqlite3" })); }
+  private fcpxml() { return toFcpxml(this.state.g, this.state.plan, this.state.cut?.name ?? "Mix"); }
+  exportFcpxml() { return this.out(`${this.stem}.fcpxml`, "Writing the FCPXML", async () => new Blob([this.fcpxml()], { type: "application/xml" })); }
+  exportBundle() {
+    return this.out(`${this.project}-bundle.zip`, "Packing the bundle", async (progress) => {
+      const xml = this.fcpxml(), { g } = this.state, text = new TextEncoder(), used = [...g.assets.values()].filter((a) => a.uri && xml.includes(`./${encodeURI(a.uri)}"`));
+      await this.media.ensure(used.map((a) => a.id));
+      const files: [string, Uint8Array][] = [[`${this.stem}.fcpxml`, text.encode(xml)], [this.state.fileName, this.doc.export()]];
+      for (const [i, a] of used.entries()) {
+        const clip = this.media.get(a.id);
+        if (!clip) throw new Error(`${a.uri} is missing.`);
+        files.push([a.uri!, new Uint8Array(await clip.blob.arrayBuffer())]);
+        progress((i + 1) / (used.length + 1));
+      }
+      return zip(files);
+    });
+  }
+  /** The bundled cuts ship as finished files. */
+  get prerendered() { const { sample, cut } = this.state; return sample && cut?.origin === "original" && cut.render && /^renders\/[\w-]+\.mp4$/.test(cut.render) ? SAMPLE + cut.render : null; }
+  exportMp4(how: "ready" | "browser" | "ffmpeg") {
+    const { g, plan, sample, live } = this.state;
+    const skipped = (n: number) => (n ? `${n} live ${n === 1 ? "graphic" : "graphics"} left out` : undefined);
+    return this.out(`${this.stem}.mp4`, how === "ready" ? "Fetching the finished MP4" : how === "ffmpeg" ? "Rendering with ffmpeg on this machine" : "Rendering in this browser", async (progress, signal) => {
+      if (how === "ready") {
+        const res = await fetch(this.prerendered!, { signal });
+        if (!res.ok) throw new Error("The finished file could not be loaded.");
+        return res.blob();
+      }
+      await this.media.ensure(assetsOf(plan));
+      if (how === "browser") {
+        const { renderMp4 } = await import("./export/mp4-browser.ts");
+        const made = await renderMp4({ g, plan, clip: (id) => this.media.get(id), cached: async (uri) => (sample && /^media\/[\w-]+\.\w+$/.test(uri) ? fetch(SAMPLE + uri, { signal }).then((r) => (r.ok ? r.blob() : null)) : null), onProgress: progress, signal });
+        return { blob: made.blob, note: skipped(made.skipped) };
+      }
       const body = new FormData();
       body.set("cut", new Blob([this.doc.export() as Uint8Array<ArrayBuffer>]), "film.cut");
-      body.set("switches", JSON.stringify(this.state.live));
-      if (this.state.sample) body.set("library", "default");
-      else for (const [id, clip] of this.media.clips) body.set(`media:${id}`, clip.blob, id);
-      const res = await fetch("/api/export-mp4", { method: "POST", body });
+      body.set("switches", JSON.stringify(live));
+      if (sample) body.set("library", "default");
+      else for (const id of new Set(assetsOf(plan))) { const clip = this.media.get(id); if (clip) body.set(`media:${id}`, clip.blob, id); }
+      const res = await fetch("/api/export-mp4", { method: "POST", body, signal });
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "The render failed.");
-      const skipped = Number(res.headers.get("x-skipped-overlays") ?? 0);
-      save(await res.blob(), `${this.stem()}.mp4`);
-      this.say("MP4 rendered", skipped ? `${skipped} live graphics skipped` : undefined);
-    } catch (e) { this.set({ notice: (e as Error).message }); }
-    this.set({ exporting: false });
+      return { blob: await res.blob(), note: skipped(Number(res.headers.get("x-skipped-overlays") ?? 0)) };
+    });
   }
 }
 
@@ -392,6 +639,17 @@ export function placeOf(plan: Plan, c: Comment): number | null {
 export const possible = (g: Graph) => slotsOf(g).reduce((n, s) => n * Math.max(1, optionsOf(g, s.switch).filter((o) => verdictOf(o.meta)?.tag !== "KILL").length), 1);
 export const openComments = (g: Graph) => commentsOf(g).filter((c) => !c.resolved);
 export const labelOf = (meta: Record<string, unknown>, fallback: string) => String(meta[KEY.label] ?? fallback);
+
+/** Ask for files. Must be called from a click. */
+function pickFiles(accept: string) {
+  return new Promise<File[]>((ok) => {
+    const input = document.createElement("input");
+    input.type = "file"; input.multiple = true; input.accept = accept;
+    input.onchange = () => ok([...(input.files ?? [])]);
+    input.oncancel = () => ok([]);
+    input.click();
+  });
+}
 
 async function probe(file: File) {
   const url = URL.createObjectURL(file), v = document.createElement("video");

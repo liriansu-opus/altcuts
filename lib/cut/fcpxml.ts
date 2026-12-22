@@ -51,7 +51,7 @@ export function toFcpxml(g: Graph, plan: Plan, name: string, mediaBase = "./") {
 ${assets.join("\n")}
   </resources>
   <library>
-    <event name="${esc(String(g.film.meta.title ?? "cutroom"))}">
+    <event name="${esc(String(g.film.meta.title ?? "altcuts"))}">
       <project name="${esc(name)}">
         <sequence format="r1" duration="${time(plan.durationR)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
           <spine>

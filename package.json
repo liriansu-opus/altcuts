@@ -1,5 +1,5 @@
 {
-  "name": "cutroom",
+  "name": "altcuts",
   "version": "0.1.0",
   "private": true,
   "description": "A cutting room where every version of the edit stays alive. Built on the open .cut format.",
@@ -15,12 +15,14 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "sample": "node --experimental-strip-types scripts/build-sample.mjs",
+    "takes": "node --experimental-strip-types --no-warnings scripts/takes.mjs",
     "check:public": "node scripts/check-public.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.24.0",
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.2",
+    "mediabunny": "^1.66.8",
     "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

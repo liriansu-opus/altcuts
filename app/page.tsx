@@ -1,3 +1,3 @@
-import { Cutroom } from "@/components/Cutroom.tsx";
+import { App } from "@/components/App.tsx";
 
-export default function Page() { return <Cutroom />; }
+export default function Page() { return <App />; }

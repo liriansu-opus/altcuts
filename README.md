@@ -1,19 +1,20 @@
-# cutroom
+# altcuts
 
 **A cutting room where every version of the edit stays alive.**
 
-Editing software makes you choose. You pick one take and the others go quiet. In cutroom the film keeps playing while you press `1`, `2` or `3`, and each key is a different cut of the same story: another hook, another camera, another ending. The voice carries on from the word it was on.
+Editing software makes you choose. You pick one take and the others go quiet. In altcuts the film keeps playing while you press `1`, `2` or `3`, and each key is a different cut of the same story: another hook, another camera, another ending. The voice carries on from the word it was on.
 
 ![The stage: a film playing above a map of every branch](docs/stage.png)
 
 ## What you can do
 
 - **Switch cuts while the film plays.** The playhead lands on the same word in the other cut. If that line was cut, it goes to the nearest line that was kept and tells you what it skipped.
-- **See every option at once.** The map under the picture draws each branch to scale. Click one to make it live. Mark it Fire, Keep or Kill, with a reason.
+- **See every option at once.** The map under the picture draws each branch to scale. Click one to make it live. Mark it Fire, Keep or Kill, with a reason. A slot with many options folds, and unfolds when you ask.
 - **Audition three at a time.** Three films run on one clock. Point at one to hear it, take the hook from one and the ending from another, and assemble a new cut.
 - **Comment on the picture.** A comment holds on to the word being said, so it finds its place in every cut that keeps the word.
 - **Ask for three bets.** A proposal says what it gambles on before anything is built. Building one adds branches next to yours and never replaces them.
-- **Leave with real files.** `.cut`, FCPXML for Final Cut Pro and DaVinci Resolve, and MP4.
+- **Close the tab.** Every change is kept in this browser, video included, and it is all there when you come back. **Reset** returns to the bundled film, and you can take that back too.
+- **Leave with real files, and come back with them.** `.cut`, FCPXML for Final Cut Pro and DaVinci Resolve, and MP4. **Open .cut**, or drop one on the window, brings back every branch, cut, comment and verdict.
 
 ## Run it
 
@@ -22,9 +23,9 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. Node 22 or newer. Keep [ffmpeg](https://ffmpeg.org) on your `PATH` if you want to render new mixes to MP4.
+Open http://localhost:3000. Node 22 or newer. Nothing else is needed.
 
-cutroom is made for a desktop screen, 1280 pixels wide or more.
+altcuts is made for a desktop screen, 1280 pixels wide or more.
 
 ## Keys
 
@@ -47,7 +48,7 @@ sqlite3 alternate-cuts.cut "select id, active_option from nodes where kind = 'sw
 
 - Cuts are `switch` nodes. The bundled film has 5 switches and 162 possible films in one file.
 - Comments are `revisions` rows, and verdicts use cutfile's own `human_signal`, so other cutfile tools can read both.
-- What cutroom adds (named cuts, labels, verdict reasons, pin positions) lives in `meta` under `io.cutroom.*`. No table or column is changed.
+- What altcuts adds (named cuts, labels, verdict reasons, pin positions) lives in `meta` under `io.altcuts.*`. No table or column is changed.
 
 Click **Inspect .cut** to see the tables, the tree and a JSON Patch log of each edit.
 
@@ -55,19 +56,38 @@ Click **Inspect .cut** to see the tables, the tree and a JSON Patch log of each 
 
 Without a key, proposals come from the **Local Composer**: a set of classic editing moves that recombine lines and cameras already in the film. It is not a model, and the interface says so.
 
-For live proposals, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` on the server (see `.env.example`), or add your own key in **AI Settings**. A key added in the browser stays in that tab unless you tick "Remember in this browser". It goes to this app's own `/api/propose`, is used for that request, and is never stored or logged there. The model receives the transcript and the structure of the film. It never receives video.
+For live proposals, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` on the server (see `.env.example`), or add your own key in **AI Settings**, with a base URL and a model name if you use another provider that speaks the same API. A key added in the browser stays in that tab unless you tick "Remember in this browser". It goes to this app's own server with each request, is used once, and is never stored, logged or written to the `.cut`. The model receives the transcript and the structure of the film. It never receives video.
+
+When a model fails, the panel says why and the Local Composer steps in.
 
 If you put your own key on a public deployment, anyone who can open the page can spend it.
 
 ## Your own footage
 
-Drop a video on the window. cutroom finds the phrases between the silences and starts you off with three cuts. The video stays on your machine. Phrases have no words yet: uploads are not transcribed.
+Drop a video on the window: MP4, MOV or WebM, wide or tall. altcuts listens for the pauses, finds the phrases and starts you off with three cuts. Give any phrase a title by double-clicking it. With an OpenAI key, **Write down every word** turns the phrases into a word-level transcript. Only the sound is sent for that, and comments move onto the word they were about.
 
-To replace the bundled film with several real takes and word-level transcripts, see [SAMPLES.md](SAMPLES.md).
+To replace the bundled film with several takes of your own, put them in a folder and run one command:
+
+```sh
+npm run takes -- ~/Movies/my-shoot --title "My Film"
+```
+
+[SAMPLES.md](SAMPLES.md) says how to name the files and where the words come from.
+
+## MP4
+
+The three bundled cuts download as finished files. Any other cut is rendered in your browser with WebCodecs, frame by frame, B-roll and graphics included, and nothing is uploaded. It needs a browser that can encode H.264 and AAC, such as Chrome or Edge. When altcuts runs on a machine with [ffmpeg](https://ffmpeg.org) on its `PATH`, the menu offers that as well.
 
 ## Deploy to Vercel
 
-Import the repository and deploy. There is nothing to configure. The bundled cuts download as finished MP4s. Vercel functions have no ffmpeg, so rendering a new mix to MP4 is for local runs, and the export menu says that. Everything else works the same.
+Import the repository and deploy. There is nothing to configure. Everything works there, MP4 export included, because the browser does the rendering.
+
+| Variable | Does |
+| --- | --- |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | Live proposals and transcripts for every visitor, on your bill. Leave them out and visitors use their own keys or the Local Composer. |
+| `NEXT_PUBLIC_SITE_URL` | The address in link previews, if it is not the production domain. |
+
+`.env.example` lists the rest.
 
 ## How switching stays seamless
 
@@ -80,6 +100,7 @@ npm run typecheck
 npm test
 npm run build
 npm run sample          # rebuild the bundled film from its takes
+npm run takes -- <dir>  # build a film from a folder of your own takes
 npm run check:public    # look for keys and private paths before you push
 ```
 
@@ -87,11 +108,13 @@ npm run check:public    # look for keys and private paths before you push
 | --- | --- |
 | `lib/cut` | The `.cut` file: schema, resolving, aligning, proposals, FCPXML, MP4 |
 | `lib/player` | Clock, decks and sound |
+| `lib/export` | MP4 in the browser |
+| `lib/persist.ts` | Keeping the film in this browser |
 | `components` | The interface |
 | `samples` | Source of the bundled film |
 
 ## Credit
 
-The `.cut` format, its schema and its resolution rules are the work of [internetvin/cutfile](https://github.com/internetvin/cutfile) (MIT). cutroom is an independent project built on that format.
+The `.cut` format, its schema and its resolution rules are the work of [internetvin/cutfile](https://github.com/internetvin/cutfile) (MIT). MP4 files are written with [Mediabunny](https://mediabunny.dev) (MPL-2.0). altcuts is an independent project built on that format.
 
 MIT licensed. See [LICENSE](LICENSE).

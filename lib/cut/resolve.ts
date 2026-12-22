@@ -168,7 +168,8 @@ function linesOf(g: Graph, segments: Segment[]): Line[] {
     const to = from + (s.end - s.start) * rate;
     const at = (t: number) => s.start + (t - from) / rate;
     for (const l of sourceLines(g, asset)) {
-      const kept = l.words.filter((w) => w.in >= from - 0.02 && w.out <= to + 0.02);
+      // A word belongs to the range that holds its middle, so a rough timestamp cannot lose it.
+      const kept = l.words.filter((w) => { const mid = (w.in + w.out) / 2; return mid >= from && mid <= to; }).map((w) => ({ ...w, in: Math.max(w.in, from), out: Math.min(w.out, to) }));
       const whole = l.start >= from - 0.02 && l.end <= to + 0.02;
       if (!kept.length && !(whole && !l.words.length)) continue;
       const words: Word[] = kept.map((w) => ({ event: w.event, text: w.text, start: at(w.in), end: at(w.out), line: l.id, asset, source: w.in }));

@@ -1,10 +1,11 @@
 "use client";
-export function save(what: Blob | string, name: string) {
-  const a = document.createElement("a"), url = typeof what === "string" ? what : URL.createObjectURL(what);
+export function save(blob: Blob, name: string) {
+  const a = document.createElement("a"), url = URL.createObjectURL(blob);
   a.href = url; a.download = name;
   document.body.append(a); a.click(); a.remove();
-  if (typeof what !== "string") setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
+export const sizeOf = (bytes: number) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crc = (b: Uint8Array) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
