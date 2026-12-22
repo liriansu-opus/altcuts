@@ -90,8 +90,10 @@ const assetsOf = (p: Plan) => [...p.segments.flatMap((s) => [s.picture?.asset, s
 
 let bundle: Promise<Uint8Array> | null = null;
 const bundledFilm = () => (bundle ??= get(`${SAMPLE}film.cut.gz`).then(async (res) => {
-  if (!res.ok || !res.body) throw new Error("The bundled film could not be loaded.");
-  return new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  if (!res.ok) throw new Error("The bundled film could not be loaded.");
+  const file = await res.blob(), [a, b] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  // Some hosts unpack .gz on the way out, so look at the bytes instead of the name.
+  return new Uint8Array(await (a === 0x1f && b === 0x8b ? new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))) : file).arrayBuffer());
 }).catch((e) => { bundle = null; throw e; }));
 
 interface Opening { doc: CutDoc; sources: Map<string, Source>; takes?: Record<string, string>; sample: boolean; clips?: Clip[]; saved?: Saved }
