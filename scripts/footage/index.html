@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>footage renderer</title>
+<style>@font-face{font-family:"Instrument Sans";src:url(/font.woff2);font-weight:400 700}body{margin:0;background:#111;color:#999;font:13px sans-serif}</style>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { createEngine } from "/src/engine.js";
+import { buildShots } from "/src/shots.js";
+await document.fonts.load("600 40px 'Instrument Sans'");
+const timing = await (await fetch("/work/timing.json")).json();
+const E = createEngine();
+// Studio environment for reflections: two softboxes and a strip.
+const es = new THREE.Scene(); es.background = new THREE.Color(0.05, 0.055, 0.06);
+const box = (w, h, x, y, z, i) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(i, i * 0.97, i * 0.92), side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); es.add(m); };
+box(5, 3, -5, 4, 4, 9); box(1.2, 6, 6, 1, 2, 5); box(10, 10, 0, 9, 0, 1.4); box(14, 14, 0, -8, 0, 0.25);
+const envMap = new THREE.PMREMGenerator(E.renderer).fromScene(es, 0.02).texture;
+let index = {}; const cache = new Map();
+const images = { seq: (id) => index[id] ?? [], load: (url) => { if (!cache.has(url)) { cache.set(url, new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; })); if (cache.size > 900) cache.delete(cache.keys().next().value); } return cache.get(url); } };
+const refresh = async () => { index = await (await fetch("/index.json")).json(); };
+await refresh();
+const status = (window.status_ = { shot: null, n: 0, of: 0, done: [], error: null });
+window.still = async (id, t, samples = 24) => { await refresh(); const s = buildShots({ timing, images, envMap })[id](); if (s.prepare) await s.prepare(Math.round(t * 24)); const t0 = performance.now(); E.frame(s, t, samples, s.hardCuts ? 0 : 0.5 / 24); const px = E.read(); const ms = performance.now() - t0; await fetch(`/still?name=${id}_${t.toFixed(2)}`, { method: "POST", body: px.slice() }); return Math.round(ms); };
+window.renderAll = async (ids, samples = 32) => { try { for (const id of ids) { await refresh(); const s = buildShots({ timing, images, envMap })[id](); status.shot = id; status.of = s.frames; await fetch(`/open?shot=${id}`, { method: "POST" }); for (let n = 0; n < s.frames; n++) { status.n = n; if (s.prepare) await s.prepare(n); E.frame(s, n / 24 + 1e-3, samples, s.hardCuts ? 0 : 0.5 / 24); await fetch(`/frame?shot=${id}`, { method: "POST", body: E.read().slice() }); } await fetch(`/close?shot=${id}`, { method: "POST" }); status.done.push(id); } status.shot = "ALL DONE"; } catch (e) { status.error = String(e.stack || e); } };
+// Live graphic, rasterized once with alpha so ffmpeg exports match the browser.
+window.card = async (params, frames) => { const f = document.createElement("iframe"); f.width = 1280; f.height = 720; f.src = "/card.html"; document.body.append(f); await new Promise((r) => (f.onload = r)); await f.contentDocument.fonts.load("600 80px Card"); await fetch("/open?shot=card&alpha=1", { method: "POST" }); for (let n = 0; n < frames; n++) { f.contentWindow.renderFrame(n / 24, frames / 24, { ...params, width: 1280 }); const c = f.contentDocument.getElementById("c"); await fetch("/frame?shot=card", { method: "POST", body: c.getContext("2d").getImageData(0, 0, 1280, 720).data.slice().buffer }); } await fetch("/close?shot=card", { method: "POST" }); f.remove(); return "ok"; };
+window.ready_ = true;
+</script>

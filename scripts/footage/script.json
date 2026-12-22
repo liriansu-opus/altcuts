@@ -1,0 +1,35 @@
+{
+  "fps": 24,
+  "voice": "com.apple.voice.compact.en-GB.Daniel",
+  "takes": [
+    { "id": "hook_slow", "rate": 0.455, "pitch": 0.94, "lead": 0.5, "gap": 0.62, "tail": 0.75, "tone": "room",
+      "lines": [
+        { "line": "survived", "text": "Every video you have ever watched, is the version that survived." },
+        { "line": "three_times", "text": "We shot this opening three times." },
+        { "line": "disappear", "text": "Two of them were supposed to disappear." } ] },
+    { "id": "hook_cold", "rate": 0.56, "pitch": 1.07, "lead": 0.42, "gap": 0.3, "tail": 0.5, "tone": "close",
+      "lines": [ { "line": "survived", "text": "Every video you have ever watched is the version that survived." } ] },
+    { "id": "hook_show", "rate": 0.5, "pitch": 1.0, "lead": 0.5, "gap": 0.42, "tail": 0.6, "tone": "hall",
+      "lines": [
+        { "line": "three_times", "text": "We shot this opening three times." },
+        { "line": "still_running", "text": "Here they are. All three, still running." } ] },
+    { "id": "body", "rate": 0.485, "pitch": 0.98, "lead": 0.5, "gap": 0.42, "tail": 0.7, "tone": "room",
+      "lines": [
+        { "line": "decision", "text": "Normally, an edit is a decision you cannot take back." },
+        { "line": "quiet", "text": "You pick one take, and the others go quiet." },
+        { "line": "stop_asking", "text": "So stop asking which version is right.", "gap": 0.9 },
+        { "line": "argue", "text": "Keep them all alive, and let them argue." } ] },
+    { "id": "vo_fork", "rate": 0.48, "pitch": 0.97, "lead": 0.5, "gap": 0.4, "tail": 0.7, "tone": "close",
+      "lines": [
+        { "line": "forks", "text": "Here, the timeline forks." },
+        { "line": "own_words", "text": "Every branch keeps its own words, its own pictures, and its own ending." } ] },
+    { "id": "proof_snap", "rate": 0.52, "pitch": 1.03, "lead": 0.42, "gap": 0.3, "tail": 0.5, "tone": "close",
+      "lines": [ { "line": "keeps_going", "text": "Watch the picture change, while the sentence keeps going." } ] },
+    { "id": "end_invite", "rate": 0.47, "pitch": 0.99, "lead": 0.42, "gap": 0.4, "tail": 1.1, "tone": "room",
+      "lines": [
+        { "line": "press", "text": "Press one, two, or three." },
+        { "line": "keep_talking", "text": "I will keep talking." } ] },
+    { "id": "end_slam", "rate": 0.46, "pitch": 0.9, "lead": 0.42, "gap": 0.3, "tail": 1.1, "tone": "close",
+      "lines": [ { "line": "deleted", "text": "Nothing gets deleted." } ] }
+  ]
+}

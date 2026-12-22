@@ -1,0 +1,206 @@
+{
+ "lines": [
+  {
+   "line": "decision",
+   "text": "Normally, an edit is a decision you cannot take back.",
+   "start": 0.5,
+   "end": 3.5526,
+   "words": [
+    {
+     "text": "Normally,",
+     "start": 0.5,
+     "end": 1.2932
+    },
+    {
+     "text": "an",
+     "start": 1.2932,
+     "end": 1.383
+    },
+    {
+     "text": "edit",
+     "start": 1.383,
+     "end": 1.6225
+    },
+    {
+     "text": "is",
+     "start": 1.6225,
+     "end": 1.7721
+    },
+    {
+     "text": "a",
+     "start": 1.7721,
+     "end": 1.832
+    },
+    {
+     "text": "decision",
+     "start": 1.832,
+     "end": 2.3308
+    },
+    {
+     "text": "you",
+     "start": 2.3308,
+     "end": 2.4406
+    },
+    {
+     "text": "cannot",
+     "start": 2.4406,
+     "end": 2.8397
+    },
+    {
+     "text": "take",
+     "start": 2.8397,
+     "end": 3.134
+    },
+    {
+     "text": "back.",
+     "start": 3.134,
+     "end": 3.5526
+    }
+   ]
+  },
+  {
+   "line": "quiet",
+   "text": "You pick one take, and the others go quiet.",
+   "start": 4,
+   "end": 6.6394,
+   "words": [
+    {
+     "text": "You",
+     "start": 4,
+     "end": 4.1297
+    },
+    {
+     "text": "pick",
+     "start": 4.1297,
+     "end": 4.4091
+    },
+    {
+     "text": "one",
+     "start": 4.4091,
+     "end": 4.7084
+    },
+    {
+     "text": "take,",
+     "start": 4.7084,
+     "end": 5.327
+    },
+    {
+     "text": "and",
+     "start": 5.327,
+     "end": 5.4567
+    },
+    {
+     "text": "the",
+     "start": 5.4567,
+     "end": 5.5864
+    },
+    {
+     "text": "others",
+     "start": 5.5864,
+     "end": 5.8757
+    },
+    {
+     "text": "go",
+     "start": 5.8757,
+     "end": 6.0853
+    },
+    {
+     "text": "quiet.",
+     "start": 6.0853,
+     "end": 6.6394
+    }
+   ]
+  },
+  {
+   "line": "stop_asking",
+   "text": "So stop asking which version is right.",
+   "start": 7.0833,
+   "end": 9.3654,
+   "words": [
+    {
+     "text": "So",
+     "start": 7.0833,
+     "end": 7.3627
+    },
+    {
+     "text": "stop",
+     "start": 7.3627,
+     "end": 7.7219
+    },
+    {
+     "text": "asking",
+     "start": 7.7219,
+     "end": 8.1409
+    },
+    {
+     "text": "which",
+     "start": 8.1409,
+     "end": 8.3804
+    },
+    {
+     "text": "version",
+     "start": 8.3804,
+     "end": 8.7595
+    },
+    {
+     "text": "is",
+     "start": 8.7595,
+     "end": 8.9291
+    },
+    {
+     "text": "right.",
+     "start": 8.9291,
+     "end": 9.3654
+    }
+   ]
+  },
+  {
+   "line": "argue",
+   "text": "Keep them all alive, and let them argue.",
+   "start": 10.2917,
+   "end": 12.6379,
+   "words": [
+    {
+     "text": "Keep",
+     "start": 10.2917,
+     "end": 10.6209
+    },
+    {
+     "text": "them",
+     "start": 10.6209,
+     "end": 10.8005
+    },
+    {
+     "text": "all",
+     "start": 10.8005,
+     "end": 10.9701
+    },
+    {
+     "text": "alive,",
+     "start": 10.9701,
+     "end": 11.6586
+    },
+    {
+     "text": "and",
+     "start": 11.6586,
+     "end": 11.7982
+    },
+    {
+     "text": "let",
+     "start": 11.7982,
+     "end": 12.0477
+    },
+    {
+     "text": "them",
+     "start": 12.0477,
+     "end": 12.1674
+    },
+    {
+     "text": "argue.",
+     "start": 12.1674,
+     "end": 12.6379
+    }
+   ]
+  }
+ ]
+}

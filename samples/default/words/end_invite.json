@@ -1,0 +1,65 @@
+{
+ "lines": [
+  {
+   "line": "press",
+   "text": "Press one, two, or three.",
+   "start": 0.4167,
+   "end": 2.6299,
+   "words": [
+    {
+     "text": "Press",
+     "start": 0.4167,
+     "end": 0.8058
+    },
+    {
+     "text": "one,",
+     "start": 0.8058,
+     "end": 1.4294
+    },
+    {
+     "text": "two,",
+     "start": 1.4294,
+     "end": 2.0929
+    },
+    {
+     "text": "or",
+     "start": 2.0929,
+     "end": 2.2026
+    },
+    {
+     "text": "three.",
+     "start": 2.2026,
+     "end": 2.6299
+    }
+   ]
+  },
+  {
+   "line": "keep_talking",
+   "text": "I will keep talking.",
+   "start": 3.0417,
+   "end": 4.2369,
+   "words": [
+    {
+     "text": "I",
+     "start": 3.0417,
+     "end": 3.2113
+    },
+    {
+     "text": "will",
+     "start": 3.2113,
+     "end": 3.3709
+    },
+    {
+     "text": "keep",
+     "start": 3.3709,
+     "end": 3.6603
+    },
+    {
+     "text": "talking.",
+     "start": 3.6603,
+     "end": 4.2369
+    }
+   ]
+  }
+ ]
+}

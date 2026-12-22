@@ -1,0 +1,57 @@
+{
+ "lines": [
+  {
+   "line": "keeps_going",
+   "text": "Watch the picture change while the sentence keeps going.",
+   "start": 0.4167,
+   "end": 3.5363,
+   "words": [
+    {
+     "text": "Watch",
+     "start": 0.4167,
+     "end": 0.6949
+    },
+    {
+     "text": "the",
+     "start": 0.6949,
+     "end": 0.7875
+    },
+    {
+     "text": "picture",
+     "start": 0.7875,
+     "end": 1.139
+    },
+    {
+     "text": "change",
+     "start": 1.139,
+     "end": 2.0368
+    },
+    {
+     "text": "while",
+     "start": 2.0368,
+     "end": 2.2218
+    },
+    {
+     "text": "the",
+     "start": 2.2218,
+     "end": 2.3144
+    },
+    {
+     "text": "sentence",
+     "start": 2.3144,
+     "end": 2.7954
+    },
+    {
+     "text": "keeps",
+     "start": 2.7954,
+     "end": 3.1285
+    },
+    {
+     "text": "going.",
+     "start": 3.1285,
+     "end": 3.5363
+    }
+   ]
+  }
+ ]
+}

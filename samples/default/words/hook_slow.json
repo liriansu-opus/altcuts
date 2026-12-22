@@ -1,0 +1,148 @@
+{
+ "lines": [
+  {
+   "line": "survived",
+   "text": "Every video you have ever watched is the version that survived.",
+   "start": 0.5,
+   "end": 3.9614,
+   "words": [
+    {
+     "text": "Every",
+     "start": 0.5,
+     "end": 0.8293
+    },
+    {
+     "text": "video",
+     "start": 0.8293,
+     "end": 1.2483
+    },
+    {
+     "text": "you",
+     "start": 1.2483,
+     "end": 1.398
+    },
+    {
+     "text": "have",
+     "start": 1.398,
+     "end": 1.5975
+    },
+    {
+     "text": "ever",
+     "start": 1.5975,
+     "end": 1.7971
+    },
+    {
+     "text": "watched",
+     "start": 1.7971,
+     "end": 2.5553
+    },
+    {
+     "text": "is",
+     "start": 2.5553,
+     "end": 2.705
+    },
+    {
+     "text": "the",
+     "start": 2.705,
+     "end": 2.7848
+    },
+    {
+     "text": "version",
+     "start": 2.7848,
+     "end": 3.1839
+    },
+    {
+     "text": "that",
+     "start": 3.1839,
+     "end": 3.3735
+    },
+    {
+     "text": "survived.",
+     "start": 3.3735,
+     "end": 3.9614
+    }
+   ]
+  },
+  {
+   "line": "three_times",
+   "text": "We shot this opening three times.",
+   "start": 4.5833,
+   "end": 6.6799,
+   "words": [
+    {
+     "text": "We",
+     "start": 4.5833,
+     "end": 4.733
+    },
+    {
+     "text": "shot",
+     "start": 4.733,
+     "end": 5.0622
+    },
+    {
+     "text": "this",
+     "start": 5.0622,
+     "end": 5.2618
+    },
+    {
+     "text": "opening",
+     "start": 5.2618,
+     "end": 5.6709
+    },
+    {
+     "text": "three",
+     "start": 5.6709,
+     "end": 5.9602
+    },
+    {
+     "text": "times.",
+     "start": 5.9602,
+     "end": 6.6799
+    }
+   ]
+  },
+  {
+   "line": "disappear",
+   "text": "Two of them were supposed to disappear.",
+   "start": 7.3333,
+   "end": 9.1779,
+   "words": [
+    {
+     "text": "Two",
+     "start": 7.3333,
+     "end": 7.5429
+    },
+    {
+     "text": "of",
+     "start": 7.5429,
+     "end": 7.6726
+    },
+    {
+     "text": "them",
+     "start": 7.6726,
+     "end": 7.8222
+    },
+    {
+     "text": "were",
+     "start": 7.8222,
+     "end": 7.912
+    },
+    {
+     "text": "supposed",
+     "start": 7.912,
+     "end": 8.4109
+    },
+    {
+     "text": "to",
+     "start": 8.4109,
+     "end": 8.5107
+    },
+    {
+     "text": "disappear.",
+     "start": 8.5107,
+     "end": 9.1779
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,248 @@
+import type { Database, SqlJsStatic } from "sql.js";
+import { KEY, activeCutOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
+import { fromSec, r, sec, type R } from "./rational.ts";
+import { APPLICATION_ID, SCHEMA_SQL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
+import type { Slice } from "./assemble.ts";
+import type { CutEvent, CutNode, Graph, Meta, NamedCut, NodeKind, Overlay, Switches, Verdict } from "./types.ts";
+
+const HEAD = "__cutfile_head_revision_id";
+const SNAPSHOT_TABLES = ["assets", "events", "nodes", "overlays", "locks"] as const;
+
+export type Row = Record<string, string | number | Uint8Array | null>;
+export interface PatchOp { op: "add" | "replace"; path: string; value: unknown }
+export interface LogEntry { id: number; at: string; label: string; patch: PatchOp[] }
+
+const json = (v: unknown): Meta => {
+  if (typeof v !== "string" || !v) return {};
+  try { return JSON.parse(v) as Meta; } catch { return {}; }
+};
+const frac = (n: unknown, d: unknown): R | null => (n == null || d == null ? null : r(Number(n), Number(d)));
+const str = (v: unknown) => (v == null ? null : String(v));
+const uid = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+
+/** One open .cut file: a real SQLite database, edited in memory and exported byte for byte. */
+export class CutDoc {
+  readonly log: LogEntry[] = [];
+  private seq = 0;
+  private pending: PatchOp[] = [];
+  readonly db: Database;
+  private constructor(db: Database) {
+    this.db = db;
+    db.run("PRAGMA foreign_keys = ON");
+  }
+
+  static open(SQL: SqlJsStatic, bytes: Uint8Array) {
+    if (new TextDecoder().decode(bytes.subarray(0, 15)) !== "SQLite format 3") throw new Error("This file is not a SQLite database.");
+    // sql.js adopts the array it is given and writes into it, so hand it a copy.
+    const doc = new CutDoc(new SQL.Database(new Uint8Array(bytes)));
+    const id = Number(doc.db.exec("PRAGMA application_id")[0]?.values[0]?.[0]);
+    if (id !== APPLICATION_ID) throw new Error("This SQLite file is not a .cut file (its application id is not CUT1).");
+    const version = String(doc.rows("SELECT schema_version FROM film")[0]?.schema_version);
+    if (version !== SCHEMA_VERSION) throw new Error(`Unsupported .cut version: ${version}`);
+    return doc;
+  }
+  static create(SQL: SqlJsStatic) {
+    const db = new SQL.Database();
+    db.exec(SCHEMA_SQL);
+    return new CutDoc(db);
+  }
+
+  rows(sql: string, params: (string | number | null)[] = []): Row[] {
+    const st = this.db.prepare(sql);
+    try {
+      st.bind(params);
+      const out: Row[] = [];
+      while (st.step()) out.push(st.getAsObject() as Row);
+      return out;
+    } finally { st.free(); }
+  }
+
+  insert(table: TableName, row: Record<string, string | number | Uint8Array | null | undefined>) {
+    const cols = Object.keys(row).filter((k) => row[k] !== undefined);
+    this.db.run(`INSERT INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, cols.map((c) => row[c] ?? null));
+    const { data: _bytes, snapshot_json: _snap, ...shown } = row;
+    this.pending.push({ op: "add", path: `/${table}/${String(row.id ?? row.sha256 ?? row.node_id ?? "-")}`, value: shown });
+  }
+  private setMeta(table: "film" | "nodes" | "revisions", id: string, patch: Meta) {
+    const meta = json(this.rows(`SELECT meta FROM ${table} WHERE id = ?`, [id])[0]?.meta);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || v === null) delete meta[k];
+      else meta[k] = v;
+      if (k !== HEAD) this.pending.push({ op: "replace", path: `/${table}/${id}/meta/${k}`, value: v ?? null });
+    }
+    this.db.run(`UPDATE ${table} SET meta = ? WHERE id = ?`, [JSON.stringify(meta), id]);
+  }
+  /** Run edits in one transaction and record them in the patch log. */
+  edit<T>(label: string, fn: () => T, commit?: { author: string }): T {
+    this.pending = [];
+    this.db.run("BEGIN");
+    let out: T;
+    try {
+      out = fn();
+      if (commit) this.commit(label, commit.author);
+      this.db.run("COMMIT");
+    } catch (e) {
+      this.db.run("ROLLBACK");
+      throw e;
+    }
+    this.log.unshift({ id: ++this.seq, at: new Date().toISOString(), label, patch: this.pending });
+    if (this.log.length > 200) this.log.length = 200;
+    this.pending = [];
+    return out;
+  }
+
+  // ---- reading ----
+  graph(): Graph {
+    const f = this.rows("SELECT * FROM film LIMIT 1")[0];
+    if (!f) throw new Error("This .cut file has no film.");
+    const nodes = new Map<string, CutNode>(), children = new Map<string, CutNode[]>(), overlayRoots = new Map<string, CutNode[]>();
+    for (const n of this.rows("SELECT * FROM nodes ORDER BY ord, id")) {
+      const node: CutNode = {
+        id: String(n.id), parent: str(n.parent_id), overlay: str(n.overlay_id), ord: Number(n.ord), kind: n.kind as NodeKind, layer: Number(n.layer),
+        optionKey: str(n.option_key), active: str(n.active_option), asset: str(n.asset_id), in: frac(n.in_num, n.in_den), out: frac(n.out_num, n.out_den),
+        duration: frac(n.duration_num, n.duration_den), rate: frac(n.rate_num, n.rate_den) ?? [1, 1], op: str(n.op_name), params: json(n.params), meta: json(n.meta),
+      };
+      nodes.set(node.id, node);
+      const [map, key] = node.parent ? [children, node.parent] : node.overlay ? [overlayRoots, node.overlay] : [null, ""];
+      if (map) map.set(key, [...(map.get(key) ?? []), node]);
+    }
+    return {
+      film: { id: String(f.id), rootId: String(f.root_node_id), width: Number(f.width), height: Number(f.height), fps: r(Number(f.fps_num), Number(f.fps_den)), sampleRate: Number(f.sample_rate), channels: Number(f.channels), colorSpace: String(f.color_space), meta: json(f.meta) },
+      assets: new Map(this.rows("SELECT * FROM assets").map((a) => [String(a.id), { id: String(a.id), kind: String(a.kind), uri: str(a.uri), blob: str(a.blob_sha256), sha256: str(a.sha256), engine: str(a.engine), duration: frac(a.duration_num, a.duration_den), meta: json(a.meta) }])),
+      events: new Map(this.rows("SELECT * FROM events").map((e): [string, CutEvent] => [String(e.id), { id: String(e.id), asset: String(e.asset_id), kind: String(e.kind), label: String(e.label), in: r(Number(e.in_num), Number(e.in_den)), out: r(Number(e.out_num), Number(e.out_den)), meta: json(e.meta) }])),
+      nodes, children, overlayRoots,
+      overlays: this.rows("SELECT * FROM overlays ORDER BY layer, id").map((o): Overlay => ({
+        id: String(o.id), layer: Number(o.layer), startRef: String(o.start_ref_node_id), startEvent: str(o.start_event_id), startEdge: o.start_edge as "start", startOffset: frac(o.start_offset_num, o.start_offset_den)!, startFallback: frac(o.start_fallback_num, o.start_fallback_den),
+        duration: frac(o.duration_num, o.duration_den), endRef: str(o.end_ref_node_id), endEvent: str(o.end_event_id), endEdge: str(o.end_edge) as "end" | null, endOffset: frac(o.end_offset_num, o.end_offset_den)!, meta: json(o.meta),
+      })),
+      locks: this.rows("SELECT node_id, cached_uri FROM locks").map((l) => ({ node: String(l.node_id), uri: str(l.cached_uri) })),
+      revisions: this.rows("SELECT id, parent_id, created_at, author, message, meta FROM revisions ORDER BY rowid").map((v) => ({ id: String(v.id), parent: str(v.parent_id), createdAt: String(v.created_at), author: String(v.author), message: String(v.message), meta: json(v.meta) })),
+    };
+  }
+  blobText(sha: string): string | null {
+    const d = this.rows("SELECT data FROM blobs WHERE sha256 = ?", [sha])[0]?.data;
+    return d instanceof Uint8Array ? new TextDecoder().decode(d) : null;
+  }
+  counts() {
+    return TABLES.map((t) => ({ table: t, rows: Number(this.db.exec(`SELECT count(*) FROM ${t}`)[0].values[0][0]) }));
+  }
+  export(): Uint8Array {
+    const bytes = this.db.export();
+    this.db.run("PRAGMA foreign_keys = ON"); // sql.js reopens the database after an export
+    return bytes;
+  }
+
+  // ---- writing ----
+  private filmId() { return String(this.rows("SELECT id FROM film LIMIT 1")[0].id); }
+
+  private revision(message: string, author: string, meta: Meta) {
+    const film = this.rows("SELECT * FROM film LIMIT 1")[0];
+    const fm = json(film.meta);
+    const parent = (fm[HEAD] as string | undefined) ?? null;
+    delete fm[HEAD];
+    const snapshot: Record<string, unknown> = { schema_version: SCHEMA_VERSION, film: { ...film, meta: JSON.stringify(fm) } };
+    for (const t of SNAPSHOT_TABLES) snapshot[t] = this.rows(`SELECT * FROM ${t} ORDER BY rowid`);
+    const id = uid("rev");
+    this.insert("revisions", { id, parent_id: parent, created_at: new Date().toISOString(), author, message, snapshot_json: JSON.stringify(snapshot), meta: JSON.stringify(meta) });
+    return id;
+  }
+  commit(message: string, author: string) {
+    const id = this.revision(message, author, {});
+    this.setMeta("film", this.filmId(), { [HEAD]: id });
+    return id;
+  }
+
+  setSwitches(switches: Switches, cut: string | null) {
+    this.edit(cut ? `Switch to ${cutsOf(this.graph()).find((c) => c.id === cut)?.name ?? "cut"}` : "Mix a branch", () => {
+      for (const [sw, option] of Object.entries(switches)) {
+        const now = this.rows("SELECT active_option FROM nodes WHERE id = ?", [sw])[0]?.active_option;
+        if (now === undefined || now === option) continue;
+        this.db.run("UPDATE nodes SET active_option = ? WHERE id = ? AND kind = 'switch'", [option, sw]);
+        this.pending.push({ op: "replace", path: `/nodes/${sw}/active_option`, value: option });
+      }
+      if (activeCutOf(this.graph()) !== cut) this.setMeta("film", this.filmId(), { [KEY.active]: cut });
+    });
+  }
+
+  /** Add an option to a switch. Existing options are never touched. */
+  addOption(g: Graph, sw: string, o: { key: string; label: string; note?: string; origin: string; slices: Slice[] }) {
+    if (optionNode(g, sw, o.key)) throw new Error(`Option '${o.key}' already exists`);
+    const id = `${sw}__${o.key}`;
+    const meta = JSON.stringify({ title: o.label, [KEY.label]: o.label, [KEY.note]: o.note, [KEY.origin]: o.origin });
+    const ord = (g.children.get(sw) ?? []).reduce((m, n) => Math.max(m, n.ord), -1) + 1;
+    const beats: string[] = [];
+    const beat = (s: Slice, at: { id: string; parent_id: string; ord: number; option_key?: string; meta?: string }) => {
+      beats.push(at.id);
+      const span = { in_num: s.in[0], in_den: s.in[1], out_num: s.out[0], out_den: s.out[1] };
+      if (s.picture === s.sound) this.insert("nodes", { ...at, kind: "media", asset_id: s.sound, ...span });
+      else {
+        this.insert("nodes", { ...at, kind: "stack" });
+        this.insert("nodes", { id: `${at.id}__sound`, parent_id: at.id, ord: 0, kind: "media", asset_id: s.sound, ...span });
+        this.insert("nodes", { id: `${at.id}__picture`, parent_id: at.id, ord: 1, layer: 1, kind: "media", asset_id: s.picture, ...span });
+      }
+    };
+    if (o.slices.length === 1) beat(o.slices[0], { id, parent_id: sw, ord, option_key: o.key, meta });
+    else {
+      this.insert("nodes", { id, parent_id: sw, ord, option_key: o.key, kind: "sequence", meta });
+      o.slices.forEach((s, i) => beat(s, { id: `${id}__${i}`, parent_id: id, ord: i }));
+    }
+    // B-roll and graphics follow the words into the new option.
+    const done = new Set<string>();
+    for (const ov of g.overlays) {
+      const ev = ov.startEvent ? g.events.get(ov.startEvent) : null;
+      const title = String(ov.meta[KEY.label] ?? ov.id);
+      const owner = g.nodes.get(ov.startRef);
+      if (!ev || owner?.parent !== sw || done.has(title)) continue;
+      const i = o.slices.findIndex((s) => s.sound === ev.asset && sec(ev.in) >= sec(s.in) && sec(ev.out) <= sec(s.out));
+      if (i < 0) continue;
+      done.add(title);
+      const oid = `${ov.id}__${o.key}`;
+      this.insert("overlays", { id: oid, layer: ov.layer, start_ref_node_id: beats[i], start_event_id: ov.startEvent, start_edge: ov.startEdge, start_offset_num: ov.startOffset[0], start_offset_den: ov.startOffset[1], duration_num: ov.duration?.[0] ?? null, duration_den: ov.duration?.[1] ?? null, meta: JSON.stringify(ov.meta) });
+      for (const n of g.overlayRoots.get(ov.id) ?? []) {
+        const nid = `${n.id}__${o.key}`;
+        this.insert("nodes", { id: nid, overlay_id: oid, ord: n.ord, kind: n.kind, layer: n.layer, asset_id: n.asset, in_num: n.in?.[0] ?? null, in_den: n.in?.[1] ?? null, out_num: n.out?.[0] ?? null, out_den: n.out?.[1] ?? null, duration_num: n.duration?.[0] ?? null, duration_den: n.duration?.[1] ?? null, params: JSON.stringify(n.params), meta: JSON.stringify(n.meta) });
+        this.db.run("INSERT INTO locks (node_id, input_hash, blob_sha256, cached_uri, sha256, locked_at, meta) SELECT ?, input_hash, blob_sha256, cached_uri, sha256, locked_at, meta FROM locks WHERE node_id = ?", [nid, n.id]);
+      }
+    }
+    return id;
+  }
+
+  saveCut(cut: Omit<NamedCut, "id" | "created_at">): NamedCut {
+    const saved: NamedCut = { ...cut, id: uid("cut"), created_at: new Date().toISOString() };
+    this.setMeta("film", this.filmId(), { [KEY.cuts]: [...cutsOf(this.graph()), saved] });
+    return saved;
+  }
+  removeCut(id: string) {
+    const cuts = cutsOf(this.graph());
+    const cut = cuts.find((c) => c.id === id);
+    if (!cut || cut.origin === "original") return;
+    this.edit(`Remove ${cut.name} from the shelf`, () => this.setMeta("film", this.filmId(), { [KEY.cuts]: cuts.filter((c) => c.id !== id) }), { author: "you" });
+  }
+
+  setVerdict(sw: string, key: string, tag: Verdict | null, reason = "") {
+    const g = this.graph(), node = optionNode(g, sw, key);
+    if (!node) return;
+    const slot = slotsOf(g).find((s) => s.switch === sw)?.label ?? sw;
+    this.edit(tag ? `${tag} ${slot} / ${String(node.meta[KEY.label] ?? key)}` : `Clear verdict on ${slot}`, () =>
+      this.setMeta("nodes", node.id, {
+        [KEY.verdict]: tag ? { tag, reason: reason || undefined, at: new Date().toISOString() } : null,
+        // cutfile's own convention, so `cutfile tree` shows the same badge.
+        human_signal: tag === "FIRE" || tag === "KILL" ? { tag, note: reason } : null,
+      }), { author: "you" });
+  }
+
+  addComment(c: { text: string; at: number; switches: Switches; x: number; y: number; event?: string | null; line?: string | null; quote?: string | null; cut?: string | null; author?: string }) {
+    return this.edit(`Comment: ${c.text.slice(0, 40)}`, () => {
+      if (!json(this.rows("SELECT meta FROM film")[0].meta)[HEAD]) this.commit("Before first comment", "cutroom");
+      return this.revision(c.text, c.author ?? "you", {
+        comment: { at: [...fromSec(c.at)], switches: c.switches, resolved: false },
+        [KEY.pin]: { x: +c.x.toFixed(4), y: +c.y.toFixed(4), event: c.event ?? undefined, line: c.line ?? undefined, quote: c.quote ?? undefined, cut: c.cut ?? undefined },
+      });
+    });
+  }
+  setCommentResolved(id: string, resolved: boolean) {
+    const meta = json(this.rows("SELECT meta FROM revisions WHERE id = ?", [id])[0]?.meta);
+    if (!meta.comment) return;
+    this.edit(resolved ? "Resolve comment" : "Reopen comment", () => this.setMeta("revisions", id, { comment: { ...(meta.comment as Meta), resolved } }));
+  }
+}

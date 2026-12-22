@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// Turns a folder of takes into a playable sample: conformed media, a real
+// film.cut and one finished MP4 per named cut.
+//
+//   npm run sample                                   rebuild the bundled sample
+//   npm run sample -- samples/mine/manifest.json     build your own (see SAMPLES.md)
+//   npm run sample -- <manifest> --no-media          only rewrite film.cut
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve as abs } from "node:path";
+import { fileURLToPath } from "node:url";
+import initSqlJs from "sql.js";
+import { CutDoc } from "../lib/cut/doc.ts";
+import { KEY } from "../lib/cut/meta.ts";
+import { mp4Args } from "../lib/cut/mp4.ts";
+import { fromSec, r, toFrame } from "../lib/cut/rational.ts";
+import { resolve } from "../lib/cut/resolve.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const args = process.argv.slice(2);
+const manifestPath = abs(root, args.find((a) => !a.startsWith("--")) ?? "samples/default/manifest.json");
+const here = dirname(manifestPath);
+const M = JSON.parse(readFileSync(manifestPath, "utf8"));
+const out = abs(root, M.out);
+const fps = r(...(Array.isArray(M.fps) ? M.fps : [M.fps, 1])), rate = fps[0] / fps[1];
+const FFMPEG = process.env.FFMPEG_PATH ?? "ffmpeg", FFPROBE = process.env.FFPROBE_PATH ?? "ffprobe";
+for (const d of ["media", "renders"]) mkdirSync(join(out, d), { recursive: true });
+const run = (cmd, a) => execFileSync(cmd, a, { stdio: ["ignore", "pipe", "inherit"], maxBuffer: 1 << 28 });
+
+// ---------- media: same size, same frame rate, a keyframe every half second ----------
+const target = (a) => `media/${a.id}.${a.kind === "audio" ? "m4a" : a.kind === "image" ? "jpg" : "mp4"}`;
+for (const a of M.assets) {
+  const to = join(out, target(a)), from = [a.source && abs(here, a.source), abs(here, a.file)].find((p) => p && existsSync(p));
+  if (args.includes("--no-media") || !from || from === to) { if (!existsSync(to)) throw new Error(`No media for ${a.id}: looked for ${a.source ?? a.file}`); continue; }
+  const scale = `fps=${rate},scale=${M.width}:${M.height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${M.width}:${M.height},setsar=1`;
+  const video = ["-vf", scale, "-c:v", "libx264", "-preset", "slow", "-crf", String(a.crf ?? 27), "-x264-params", "aq-mode=3", "-pix_fmt", "yuv420p", "-g", String(Math.round(rate / 2)), "-keyint_min", String(Math.round(rate / 2)), "-sc_threshold", "0", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"];
+  const audio = ["-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2"];
+  const extra = a.sound ? ["-i", abs(here, a.sound)] : [];
+  const map = a.sound ? ["-map", "0:v:0", "-map", "1:a:0"] : [];
+  run(FFMPEG, ["-v", "error", "-y", "-i", from, ...extra, ...map, ...(a.kind === "audio" ? ["-vn", ...audio] : a.kind === "image" ? ["-frames:v", "1", "-vf", scale] : a.kind === "video" ? [...video, "-an"] : [...video, ...audio]), "-movflags", "+faststart", to]);
+  console.log("media", basename(to), `${(statSync(to).size / 1024).toFixed(0)} KB`);
+}
+
+// ---------- transcripts ----------
+/** Accepts cutroom word files, whisper.cpp JSON (-ojf / -oj -ml 1) and OpenAI verbose_json. */
+function readLines(file) {
+  const j = JSON.parse(readFileSync(abs(here, file), "utf8"));
+  if (Array.isArray(j.lines)) return j.lines;
+  const words = j.words?.map((w) => ({ text: (w.word ?? w.text).trim(), start: w.start, end: w.end }))
+    ?? j.transcription?.flatMap((s) => (s.tokens?.length ? s.tokens.filter((t) => !/^\[_/.test(t.text)) : [s]).map((t) => ({ raw: t.text, start: t.offsets.from / 1000, end: t.offsets.to / 1000 })))
+      .reduce((acc, t) => { if (/^\s/.test(t.raw) || !acc.length) acc.push({ text: t.raw.trim(), start: t.start, end: t.end }); else { acc.at(-1).text += t.raw.trim(); acc.at(-1).end = t.end; } return acc; }, []).filter((w) => w.text);
+  if (!words) throw new Error(`${file}: unknown transcript format`);
+  const lines = [];
+  for (const w of words) {
+    const l = lines.at(-1);
+    if (!l || /[.?!]$/.test(l.text) || w.start - l.end > 0.7) lines.push({ line: `l${lines.length + 1}`, text: w.text, start: w.start, end: w.end, words: [w] });
+    else { l.text += ` ${w.text}`; l.end = w.end; l.words.push(w); }
+  }
+  return lines;
+}
+
+// ---------- the .cut file ----------
+const SQL = await initSqlJs();
+const doc = CutDoc.create(SQL);
+const sha = (buf) => createHash("sha256").update(buf).digest("hex");
+const probe = (file) => JSON.parse(run(FFPROBE, ["-v", "error", "-show_entries", "stream=codec_type,width,height,duration,nb_frames,sample_rate,channels:format=duration", "-of", "json", file]).toString());
+const transcripts = {};
+doc.edit(`New film: ${M.title}`, () => {
+  doc.insert("film", { id: M.id, root_node_id: "seq_film", width: M.width, height: M.height, fps_num: fps[0], fps_den: fps[1], meta: JSON.stringify({ title: M.title, argument: M.argument, [KEY.slots]: M.slots.map(({ switch: s, label, trunk }) => ({ switch: s, label, trunk })), [KEY.cuts]: M.cuts.map((c) => ({ ...c, origin: "original" })), [KEY.active]: M.cuts[0].id }) });
+  for (const a of M.assets) {
+    const uri = target(a), file = join(out, uri), p = probe(file), v = p.streams.find((s) => s.codec_type === "video"), s = p.streams.find((x) => x.codec_type === "audio");
+    const dur = a.kind === "audio" ? fromSec(Number(s.duration)) : r(Number(v.nb_frames ?? 1) * fps[1], fps[0]);
+    doc.insert("assets", { id: a.id, kind: a.kind, uri, sha256: sha(readFileSync(file)), width: v?.width, height: v?.height, fps_num: v ? fps[0] : null, fps_den: v ? fps[1] : null, sample_rate: s ? Number(s.sample_rate) : null, channels: s?.channels, color_space: v ? "rec709" : null, duration_num: dur[0], duration_den: dur[1], meta: JSON.stringify({ title: a.label, [KEY.label]: a.label }) });
+    if (!a.words) continue;
+    const lines = (transcripts[a.id] = readLines(a.words));
+    let k = 0;
+    for (const l of lines) {
+      l.id = `line_${a.id}_${l.line}`;
+      const span = (x) => { const i = fromSec(x.start), o = fromSec(x.end); return { in_num: i[0], in_den: i[1], out_num: o[0], out_den: o[1] }; };
+      doc.insert("events", { id: l.id, asset_id: a.id, kind: "caption", label: l.text, ...span(l), meta: JSON.stringify({ [KEY.line]: l.line }) });
+      l.words.forEach((w) => { w.id = `word_${a.id}_${String(++k).padStart(3, "0")}`; doc.insert("events", { id: w.id, asset_id: a.id, kind: "word", label: w.text, ...span(w), meta: JSON.stringify({ [KEY.line]: l.line }) }); });
+    }
+  }
+  doc.insert("nodes", { id: "seq_film", kind: "sequence", meta: JSON.stringify({ title: M.title }) });
+});
+
+const lineOf = (asset, line) => transcripts[asset]?.find((l) => l.line === line) ?? (() => { throw new Error(`No line '${line}' in ${asset}`); })();
+for (const [i, slot] of M.slots.entries()) {
+  doc.edit(`Add switch ${slot.label}`, () => {
+    doc.insert("nodes", { id: slot.switch, parent_id: "seq_film", ord: i, kind: "switch", active_option: M.cuts[0].switches[slot.switch], meta: JSON.stringify({ title: slot.label, [KEY.label]: slot.label }) });
+    for (const o of slot.options) {
+      let from, to;
+      const lines = transcripts[o.sound];
+      if (o.in != null) { from = toFrame(o.in, fps); to = toFrame(o.out, fps); }
+      else if (lines) {
+        const pick = o.lines ? o.lines.map((l) => lineOf(o.sound, l)) : lines, a = pick[0], z = pick.at(-1), next = lines[lines.indexOf(z) + 1], prev = lines[lines.indexOf(a) - 1];
+        const tail = z.end + (o.tail ?? 7 / 24);
+        from = toFrame(Math.max(0, a.start - 4 / 24, prev ? (prev.end + a.start) / 2 : 0), fps);
+        to = toFrame(next ? Math.min(tail, (z.end + next.start) / 2 + 0.02) : tail, fps);
+      } else throw new Error(`${o.label}: give the option "in" and "out", or a transcript`);
+      doc.addOption(doc.graph(), slot.switch, { key: o.key, label: o.label, note: o.note, origin: "original", slices: [{ sound: o.sound, picture: o.picture, in: from, out: to }] });
+    }
+  });
+}
+
+const optionNode = (path) => path.split("/").join("__");
+doc.edit("Pin B-roll to words", () => {
+  for (const o of M.overlays ?? []) {
+    let asset = o.asset;
+    if (o.code) {
+      const html = readFileSync(abs(here, o.code)), h = sha(html);
+      doc.insert("blobs", { sha256: h, mime: "text/html", byte_length: html.length, data: new Uint8Array(html) });
+      asset = o.id; doc.insert("assets", { id: asset, kind: "code", blob_sha256: h, sha256: h, engine: "html_canvas", width: M.width, height: M.height, meta: JSON.stringify({ title: o.label, [KEY.label]: o.label }) });
+    }
+    for (const path of o.options) {
+      const [sw, key] = path.split("/"), opt = M.slots.find((s) => s.switch === sw).options.find((x) => x.key === key), word = lineOf(opt.sound, o.line).words[o.word ?? 0];
+      const d = toFrame(o.duration, fps), id = `${o.id}__${sw}_${key}`, nid = `${id}__clip`;
+      doc.insert("overlays", { id, layer: o.layer ?? 10, start_ref_node_id: optionNode(path), start_event_id: word.id, duration_num: d[0], duration_den: d[1], meta: JSON.stringify({ title: o.label, [KEY.label]: o.label, [KEY.hideWhenCut]: true }) });
+      if (o.code) {
+        const params = JSON.stringify(o.params ?? {});
+        doc.insert("nodes", { id: nid, overlay_id: id, kind: "code", asset_id: asset, duration_num: d[0], duration_den: d[1], params, meta: JSON.stringify({ title: o.label }) });
+        if (o.cache) doc.insert("locks", { node_id: nid, input_hash: sha(readFileSync(abs(here, o.code)) + params), cached_uri: o.cache, sha256: sha(readFileSync(join(out, o.cache))) });
+      } else doc.insert("nodes", { id: nid, overlay_id: id, kind: "media", asset_id: asset, in_num: 0, in_den: 1, out_num: d[0], out_den: d[1], meta: JSON.stringify({ title: o.label }) });
+    }
+  }
+}, { author: "cutroom" });
+
+for (const c of M.comments ?? []) {
+  const g = doc.graph(), cut = M.cuts.find((x) => x.id === c.cut), plan = resolve(g, cut.switches), line = plan.lines.find((l) => l.id === c.line && l.slot === c.slot), w = line.words[c.word];
+  doc.addComment({ text: c.text, at: w.start, switches: cut.switches, x: c.x, y: c.y, event: w.event, line: line.id, quote: w.text, cut: cut.name, author: c.author });
+}
+
+const g = doc.graph();
+writeFileSync(join(out, "film.cut"), doc.export());
+for (const cut of M.cuts) {
+  const plan = resolve(g, cut.switches);
+  if (plan.warnings.length) throw new Error(plan.warnings.join("\n"));
+  const job = mp4Args(g, plan, ({ asset, uri }) => join(out, uri ?? g.assets.get(asset).uri), join(out, cut.render), 28);
+  if (job.unsupported.length) throw new Error(job.unsupported.join("\n"));
+  if (!args.includes("--no-renders")) run(FFMPEG, job.args);
+  console.log(cut.name, `${plan.duration.toFixed(3)}s`, `${job.frames} frames`, plan.overlays.map((o) => `${o.id}@${o.start.toFixed(2)}`).join(" "));
+}
+console.log(doc.counts().map((c) => `${c.table} ${c.rows}`).join(" · "));

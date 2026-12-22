@@ -1,0 +1,67 @@
+{
+ "lines": [
+  {
+   "line": "survived",
+   "text": "Every video you have ever watched is the version that survived.",
+   "start": 0.4167,
+   "end": 2.7328,
+   "words": [
+    {
+     "text": "Every",
+     "start": 0.4167,
+     "end": 0.6617
+    },
+    {
+     "text": "video",
+     "start": 0.6617,
+     "end": 0.9703
+    },
+    {
+     "text": "you",
+     "start": 0.9703,
+     "end": 1.0805
+    },
+    {
+     "text": "have",
+     "start": 1.0805,
+     "end": 1.2275
+    },
+    {
+     "text": "ever",
+     "start": 1.2275,
+     "end": 1.3891
+    },
+    {
+     "text": "watched",
+     "start": 1.3891,
+     "end": 1.6756
+    },
+    {
+     "text": "is",
+     "start": 1.6756,
+     "end": 1.8005
+    },
+    {
+     "text": "the",
+     "start": 1.8005,
+     "end": 1.863
+    },
+    {
+     "text": "version",
+     "start": 1.863,
+     "end": 2.1655
+    },
+    {
+     "text": "that",
+     "start": 2.1655,
+     "end": 2.2978
+    },
+    {
+     "text": "survived.",
+     "start": 2.2978,
+     "end": 2.7328
+    }
+   ]
+  }
+ ]
+}

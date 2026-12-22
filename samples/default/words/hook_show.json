@@ -1,0 +1,85 @@
+{
+ "lines": [
+  {
+   "line": "three_times",
+   "text": "We shot this opening three times.",
+   "start": 0.5,
+   "end": 2.595,
+   "words": [
+    {
+     "text": "We",
+     "start": 0.5,
+     "end": 0.6497
+    },
+    {
+     "text": "shot",
+     "start": 0.6497,
+     "end": 0.9789
+    },
+    {
+     "text": "this",
+     "start": 0.9789,
+     "end": 1.1785
+    },
+    {
+     "text": "opening",
+     "start": 1.1785,
+     "end": 1.5875
+    },
+    {
+     "text": "three",
+     "start": 1.5875,
+     "end": 1.8769
+    },
+    {
+     "text": "times.",
+     "start": 1.8769,
+     "end": 2.595
+    }
+   ]
+  },
+  {
+   "line": "still_running",
+   "text": "Here they are. All three, still running.",
+   "start": 3.0417,
+   "end": 5.7127,
+   "words": [
+    {
+     "text": "Here",
+     "start": 3.0417,
+     "end": 3.2911
+    },
+    {
+     "text": "they",
+     "start": 3.2911,
+     "end": 3.4807
+    },
+    {
+     "text": "are.",
+     "start": 3.4807,
+     "end": 4.0344
+    },
+    {
+     "text": "All",
+     "start": 4.0344,
+     "end": 4.214
+    },
+    {
+     "text": "three,",
+     "start": 4.214,
+     "end": 4.9523
+    },
+    {
+     "text": "still",
+     "start": 4.9523,
+     "end": 5.2616
+    },
+    {
+     "text": "running.",
+     "start": 5.2616,
+     "end": 5.7127
+    }
+   ]
+  }
+ ]
+}

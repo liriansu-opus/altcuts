@@ -1,0 +1,105 @@
+{
+ "lines": [
+  {
+   "line": "forks",
+   "text": "Here, the timeline forks.",
+   "start": 0.5,
+   "end": 2.46,
+   "words": [
+    {
+     "text": "Here,",
+     "start": 0.5,
+     "end": 1.1834
+    },
+    {
+     "text": "the",
+     "start": 1.1834,
+     "end": 1.2533
+    },
+    {
+     "text": "timeline",
+     "start": 1.2533,
+     "end": 1.842
+    },
+    {
+     "text": "forks.",
+     "start": 1.842,
+     "end": 2.46
+    }
+   ]
+  },
+  {
+   "line": "own_words",
+   "text": "Every branch keeps its own words, its own pictures, and its own ending.",
+   "start": 2.875,
+   "end": 7.5005,
+   "words": [
+    {
+     "text": "Every",
+     "start": 2.875,
+     "end": 3.1943
+    },
+    {
+     "text": "branch",
+     "start": 3.1943,
+     "end": 3.7031
+    },
+    {
+     "text": "keeps",
+     "start": 3.7031,
+     "end": 4.0523
+    },
+    {
+     "text": "its",
+     "start": 4.0523,
+     "end": 4.2319
+    },
+    {
+     "text": "own",
+     "start": 4.2319,
+     "end": 4.4315
+    },
+    {
+     "text": "words,",
+     "start": 4.4315,
+     "end": 5.2346
+    },
+    {
+     "text": "its",
+     "start": 5.2346,
+     "end": 5.4242
+    },
+    {
+     "text": "own",
+     "start": 5.4242,
+     "end": 5.6437
+    },
+    {
+     "text": "pictures,",
+     "start": 5.6437,
+     "end": 6.5417
+    },
+    {
+     "text": "and",
+     "start": 6.5417,
+     "end": 6.6714
+    },
+    {
+     "text": "its",
+     "start": 6.6714,
+     "end": 6.8809
+    },
+    {
+     "text": "own",
+     "start": 6.8809,
+     "end": 7.0405
+    },
+    {
+     "text": "ending.",
+     "start": 7.0405,
+     "end": 7.5005
+    }
+   ]
+  }
+ ]
+}

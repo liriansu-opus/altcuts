@@ -1,0 +1,27 @@
+{
+ "lines": [
+  {
+   "line": "deleted",
+   "text": "Nothing gets deleted.",
+   "start": 0.4167,
+   "end": 1.6988,
+   "words": [
+    {
+     "text": "Nothing",
+     "start": 0.4167,
+     "end": 0.8058
+    },
+    {
+     "text": "gets",
+     "start": 0.8058,
+     "end": 1.1151
+    },
+    {
+     "text": "deleted.",
+     "start": 1.1151,
+     "end": 1.6988
+    }
+   ]
+  }
+ ]
+}
