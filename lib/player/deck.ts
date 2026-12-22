@@ -107,6 +107,10 @@ export class Deck {
   private mute() {
     this.lanes.forEach((l, i) => { l.el.muted = !(this.elementSound && i === this.front && this.volume > 0); l.el.volume = this.volume; });
   }
+  /** Forget everything loaded. A new film may reuse the asset ids of the last one. */
+  reset() {
+    for (const l of this.lanes) { l.el.pause(); l.el.removeAttribute("src"); l.el.load(); l.asset = null; l.target = -1; l.painted = false; l.seeking = false; }
+  }
   hold() { for (const l of this.lanes) if (!l.el.paused) l.el.pause(); }
   visible(on: boolean) { this.host.style.visibility = on ? "visible" : "hidden"; }
   /** True when `asset` is what the viewer sees, close to `time`. */

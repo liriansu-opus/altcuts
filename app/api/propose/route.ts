@@ -69,7 +69,7 @@ async function* claude(apiKey: string, input: string, signal: AbortSignal) {
 }
 
 async function* openai(key: string, input: string, signal: AbortSignal) {
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+  const res = await fetch(`${process.env.OPENAI_BASE_URL || "https://api.openai.com/v1"}/chat/completions`, {
     method: "POST", signal, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
     body: JSON.stringify({ model: MODEL.openai, stream: true, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: input }] }),
   });

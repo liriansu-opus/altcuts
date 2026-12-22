@@ -159,6 +159,7 @@ class Room {
     } catch (e) { this.set({ notice: (e as Error).message || "This file could not be opened." }); }
   }
   private swapMedia(next: MediaLibrary) {
+    for (const p of this.director!.players) p?.reset();
     this.media.dispose();
     this.media.clips.clear();
     for (const [k, v] of next.clips) this.media.clips.set(k, v);

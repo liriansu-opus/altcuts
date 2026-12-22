@@ -84,6 +84,7 @@ export class Player {
     bus.gain.setValueAtTime(1, when); bus.gain.linearRampToValueAtTime(0, when + fade);
     setTimeout(() => bus.disconnect(), 400);
   }
+  reset() { this.silence(); this.plan = null; this.main.reset(); this.broll.reset(); this.brollFor = null; this.broll.visible(false); }
   setGain(v: number) {
     this.main.volume = v;
     this.out.gain.setTargetAtTime(v, audioContext().currentTime, 0.015);
