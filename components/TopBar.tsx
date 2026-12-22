@@ -1,12 +1,12 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { clock } from "@/lib/cut/align.ts";
 import { openComments, room, useRoom } from "@/lib/store.ts";
 import { Wordmark } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
 
-export function TopBar() {
-  const s = useRoom(), notes = openComments(s.g).length, models = s.sample && s.cuts.filter((c) => c.origin === "original").length === s.cuts.length;
+export const TopBar = memo(function TopBar() {
+  const s = useRoom("g", "cuts", "sample", "mode", "drawer", "tab"), notes = openComments(s.g).length, models = s.sample && s.cuts.filter((c) => c.origin === "original").length === s.cuts.length;
   return (
     <header className="top">
       <div className="top-left"><Wordmark /><i className="sep" /><span className="tagline">{s.cuts.length} {models ? "models" : s.cuts.length === 1 ? "cut" : "cuts"} · 1 .cut</span></div>
@@ -21,7 +21,7 @@ export function TopBar() {
       </div>
     </header>
   );
-}
+});
 
 function Menu({ label, button, children, testid, wide }: { label: string; button: ReactNode; children: (close: () => void) => ReactNode; testid: string; wide?: boolean }) {
   const [open, setOpen] = useState(false), box = useRef<HTMLDivElement>(null);
@@ -40,7 +40,7 @@ function Menu({ label, button, children, testid, wide }: { label: string; button
 }
 
 function Export() {
-  const s = useRoom(), ready = !!room.prerendered, busy = !!s.job && !s.job.done;
+  const s = useRoom("cut", "plan", "sample", "job", "ffmpeg"), ready = !!room.prerendered, busy = !!s.job && !s.job.done;
   return (
     <Menu label="Export" button="Export" testid="export" wide>{(close) => {
       const item = (id: string, name: string, note: string, fn: () => unknown) => <button role="menuitem" disabled={busy} onClick={() => { close(); void fn(); }} data-testid={id}>{name}<small>{note}</small></button>;
@@ -57,7 +57,7 @@ function Export() {
 }
 
 function More() {
-  const s = useRoom(), video = useRef<HTMLInputElement>(null), cut = useRef<HTMLInputElement>(null), kept = { clean: "Nothing changed yet", saving: "Saving", saved: "Saved in this browser", failed: "Not saved. Export the .cut to keep it" }[s.saved];
+  const s = useRoom("saved", "fileName", "sample"), video = useRef<HTMLInputElement>(null), cut = useRef<HTMLInputElement>(null), kept = { clean: "Nothing changed yet", saving: "Saving", saved: "Saved in this browser", failed: "Not saved. Export the .cut to keep it" }[s.saved];
   const take = (e: React.ChangeEvent<HTMLInputElement>) => { const files = [...(e.target.files ?? [])]; e.target.value = ""; void room.open(files); };
   return (
     <>

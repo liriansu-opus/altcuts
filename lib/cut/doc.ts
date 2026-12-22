@@ -1,7 +1,7 @@
 import type { Database, SqlJsStatic } from "sql.js";
 import { segmentAt } from "./align.ts";
 import { CUTS, OLD_FILM, OPTIONS, SLOTS, TITLE } from "./bundled.ts";
-import { KEY, NS, activeCutOf, commentsOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
+import { KEY, NS, commentsOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
 import { fromSec, r, sec, type R } from "./rational.ts";
 import { resolve, sourceLines } from "./resolve.ts";
 import { settle } from "./transcript.ts";
@@ -31,6 +31,8 @@ export class CutDoc {
   private get seq() { return this.log[0]?.id ?? 0; }
   private pending: PatchOp[] = [];
   readonly db: Database;
+  /** The graph as last read. Reading it takes longer than everything else in a switch, so it is read once per change. */
+  private known: Graph | null = null;
   private constructor(db: Database) {
     this.db = db;
     db.run("PRAGMA foreign_keys = ON");
@@ -55,8 +57,8 @@ export class CutDoc {
     if (KEY.slots in meta) return;
     const old = Object.keys(meta).map((k) => /^(io\.[\w-]+\.)slots$/.exec(k)?.[1]).find((p) => p && Array.isArray(meta[`${p}slots`]) && Array.isArray(meta[`${p}cuts`]));
     if (!old) return;
-    for (const t of TABLES) if (t !== "blobs") this.db.run(`UPDATE ${t} SET meta = replace(meta, ?, ?) WHERE instr(meta, ?)`, [`"${old}`, `"${NS}`, `"${old}`]);
-    this.db.run("UPDATE revisions SET snapshot_json = replace(snapshot_json, ?, ?)", [`"${old}`, `"${NS}`]);
+    for (const t of TABLES) if (t !== "blobs") this.write(`UPDATE ${t} SET meta = replace(meta, ?, ?) WHERE instr(meta, ?)`, [`"${old}`, `"${NS}`, `"${old}`]);
+    this.write("UPDATE revisions SET snapshot_json = replace(snapshot_json, ?, ?)", [`"${old}`, `"${NS}`]);
     this.db.run("VACUUM"); // or the old bytes stay behind in free pages
   }
   /** A copy of the bundled film from before its cuts were named after models. Only names it shipped with change. */
@@ -102,7 +104,7 @@ export class CutDoc {
 
   insert(table: TableName, row: Record<string, string | number | Uint8Array | null | undefined>) {
     const cols = Object.keys(row).filter((k) => row[k] !== undefined);
-    this.db.run(`INSERT INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, cols.map((c) => row[c] ?? null));
+    this.write(`INSERT INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, cols.map((c) => row[c] ?? null));
     const { data: _bytes, snapshot_json: _snap, ...shown } = row;
     this.pending.push({ op: "add", path: `/${table}/${String(row.id ?? row.sha256 ?? row.node_id ?? "-")}`, value: shown });
   }
@@ -113,7 +115,7 @@ export class CutDoc {
       else meta[k] = v;
       if (k !== HEAD) this.pending.push({ op: "replace", path: `/${table}/${id}/meta/${k}`, value: v ?? null });
     }
-    this.db.run(`UPDATE ${table} SET meta = ? WHERE id = ?`, [JSON.stringify(meta), id]);
+    this.write(`UPDATE ${table} SET meta = ? WHERE id = ?`, [JSON.stringify(meta), id]);
   }
   /** Run edits in one transaction and record them in the patch log. */
   edit<T>(label: string, fn: () => T, commit?: { author: string }): T {
@@ -125,7 +127,7 @@ export class CutDoc {
       if (commit) this.commit(label, commit.author);
       this.db.run("COMMIT");
     } catch (e) {
-      this.db.run("ROLLBACK");
+      this.write("ROLLBACK");
       throw e;
     }
     this.log.unshift({ id: this.seq + 1, at: new Date().toISOString(), label, patch: this.pending });
@@ -134,8 +136,16 @@ export class CutDoc {
     return out;
   }
 
+  /** Every change to the database goes through here, so what was read before it is never served again. */
+  private write(sql: string, params?: (string | number | Uint8Array | null)[]) {
+    this.known = null;
+    this.db.run(sql, params);
+  }
+
   // ---- reading ----
-  graph(): Graph {
+  /** The film as it is in the file now. The same object comes back until something changes, so do not edit it. */
+  graph(): Graph { return (this.known ??= this.read()); }
+  private read(): Graph {
     const f = this.rows("SELECT * FROM film LIMIT 1")[0];
     if (!f) throw new Error("This .cut file has no film.");
     const nodes = new Map<string, CutNode>(), children = new Map<string, CutNode[]>(), overlayRoots = new Map<string, CutNode[]>();
@@ -200,10 +210,10 @@ export class CutDoc {
       for (const [sw, option] of Object.entries(switches)) {
         const now = this.rows("SELECT active_option FROM nodes WHERE id = ?", [sw])[0]?.active_option;
         if (now === undefined || now === option) continue;
-        this.db.run("UPDATE nodes SET active_option = ? WHERE id = ? AND kind = 'switch'", [option, sw]);
+        this.write("UPDATE nodes SET active_option = ? WHERE id = ? AND kind = 'switch'", [option, sw]);
         this.pending.push({ op: "replace", path: `/nodes/${sw}/active_option`, value: option });
       }
-      if (activeCutOf(this.graph()) !== cut) this.setMeta("film", this.filmId(), { [KEY.active]: cut });
+      if ((json(this.rows("SELECT meta FROM film LIMIT 1")[0]?.meta)[KEY.active] ?? null) !== cut) this.setMeta("film", this.filmId(), { [KEY.active]: cut });
     });
   }
 
@@ -244,7 +254,7 @@ export class CutDoc {
       for (const n of g.overlayRoots.get(ov.id) ?? []) {
         const nid = `${n.id}__${o.key}`;
         this.insert("nodes", { id: nid, overlay_id: oid, ord: n.ord, kind: n.kind, layer: n.layer, asset_id: n.asset, in_num: n.in?.[0] ?? null, in_den: n.in?.[1] ?? null, out_num: n.out?.[0] ?? null, out_den: n.out?.[1] ?? null, duration_num: n.duration?.[0] ?? null, duration_den: n.duration?.[1] ?? null, params: JSON.stringify(n.params), meta: JSON.stringify(n.meta) });
-        this.db.run("INSERT INTO locks (node_id, input_hash, blob_sha256, cached_uri, sha256, locked_at, meta) SELECT ?, input_hash, blob_sha256, cached_uri, sha256, locked_at, meta FROM locks WHERE node_id = ?", [nid, n.id]);
+        this.write("INSERT INTO locks (node_id, input_hash, blob_sha256, cached_uri, sha256, locked_at, meta) SELECT ?, input_hash, blob_sha256, cached_uri, sha256, locked_at, meta FROM locks WHERE node_id = ?", [nid, n.id]);
       }
     }
     return id;
@@ -298,7 +308,7 @@ export class CutDoc {
     if (!hit.length || hit.every((e) => e.label === text)) return;
     this.edit(`Name a phrase: ${text.slice(0, 40)}`, () => {
       for (const e of hit) {
-        this.db.run("UPDATE events SET label = ? WHERE id = ?", [text, String(e.id)]);
+        this.write("UPDATE events SET label = ? WHERE id = ?", [text, String(e.id)]);
         this.pending.push({ op: "replace", path: `/events/${e.id}/label`, value: text });
       }
     }, { author: "you" });
@@ -310,7 +320,7 @@ export class CutDoc {
     if (!words.length) return;
     this.edit(`Transcribe ${words.length} words`, () => {
       const span = (x: { start: number; end: number }) => { const a = fromSec(x.start), b = fromSec(Math.max(x.end, x.start + 0.02)); return { in_num: a[0], in_den: a[1], out_num: b[0], out_den: b[1] }; };
-      this.db.run("DELETE FROM events WHERE asset_id = ? AND kind IN ('caption', 'word')", [asset]);
+      this.write("DELETE FROM events WHERE asset_id = ? AND kind IN ('caption', 'word')", [asset]);
       lines.forEach((l, i) => this.insert("events", { id: `line_${asset}_${pad(i + 1)}`, asset_id: asset, kind: "caption", label: l.text, ...span(l), meta: JSON.stringify({ [KEY.line]: `t${i + 1}` }) }));
       for (const w of words) this.insert("events", { id: w.id, asset_id: asset, kind: "word", label: w.text, ...span(w), meta: JSON.stringify({ [KEY.line]: w.line }) });
       this.pending = [{ op: "replace", path: `/events?asset_id=${asset}`, value: `${lines.length} lines, ${words.length} words` }];

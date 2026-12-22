@@ -2,9 +2,25 @@
 import { useEffect, useRef } from "react";
 import { room } from "@/lib/store.ts";
 
-/** Run `fn` on every animation frame with the current film time, without re-rendering. */
-export function useTick(fn: (t: number, playing: boolean) => void) {
+/** Steps a second for things that creep along. A playhead that covers 30 pixels a second gains nothing from more. */
+const STEPS = 30;
+/** Pixels a second above which those steps would show. Whoever moves faster asks for every frame. */
+export const CREEP = 60;
+
+/**
+ * Follow the film time without re-rendering. All followers step together, so most frames have nothing to draw
+ * and a press does not queue behind them. While the film stands still `fn` runs once and then rests.
+ * A jump, a new cut and a pause are answered on the very next frame. Return true to be called on every frame.
+ */
+export function useTick(fn: (t: number, playing: boolean) => boolean | void) {
   const latest = useRef(fn);
   latest.current = fn;
-  useEffect(() => room.director!.onTick((t, p) => latest.current(t, p)), []);
+  useEffect(() => {
+    let last: { fn: typeof fn; step: number; playing: boolean } | null = null;
+    return room.director!.onTick((t, playing) => {
+      const now = latest.current, step = playing ? Math.floor(t * STEPS) : t;
+      if (last && last.fn === now && last.step === step && last.playing === playing) return;
+      last = now(t, playing) ? null : { fn: now, step, playing };
+    });
+  }, []);
 }

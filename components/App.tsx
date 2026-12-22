@@ -11,7 +11,7 @@ import { TopBar } from "./TopBar.tsx";
 import { Poster } from "./Viewport.tsx";
 
 export function App() {
-  const s = useRoom(), [drag, setDrag] = useState(false);
+  const s = useRoom("status", "error", "mode", "saved", "started", "drawer", "inspector", "notice"), [drag, setDrag] = useState(false);
   useEffect(() => { void room.boot(); }, []);
   useEffect(() => {
     const wake = () => void room.unlock();
@@ -64,7 +64,7 @@ export function App() {
       {s.mode === "stage" ? <><Stage /><Panel /></> : <Grid />}
       {s.inspector && <Inspector />}
       <div className="toasts">
-        {s.job && <JobCard />}
+        <JobCard />
         {s.notice && <p className="toast" role="alert" data-testid="notice"><span>{s.notice.text}</span>{s.notice.action && <button className="act" onClick={s.notice.action.run} data-testid="notice-action">{s.notice.action.label}</button>}<button onClick={() => room.set({ notice: null })} aria-label="Dismiss"><Icon name="close" size={14} /></button></p>}
       </div>
       {drag && <div className="dropzone"><p>Drop a video or a .cut</p><small>It stays on this machine</small></div>}
@@ -73,7 +73,7 @@ export function App() {
 }
 
 function JobCard() {
-  const { job } = useRoom();
+  const { job } = useRoom("job");
   if (!job) return null;
   return (
     <div className={`toast job${job.done ? " done" : ""}`} role="status" data-testid="job" data-done={!!job.done}>

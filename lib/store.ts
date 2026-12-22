@@ -1,7 +1,8 @@
 "use client";
 /** The room: one open film, what is live, and everything the interface can do to it. */
 import initSqlJs, { type SqlJsStatic } from "sql.js";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
+import { Later, painted } from "./after-paint.ts";
 import { clock, findSame, quote, type Landing } from "./cut/align.ts";
 import { applyProposal, validateProposal, type Proposal } from "./cut/assemble.ts";
 import { composeLocally, filmBrief } from "./cut/composer.ts";
@@ -67,6 +68,8 @@ export interface State {
   ai: AiConfig | null;
   ffmpeg: boolean;
   job: Job | null;
+  /** The room is changing films. Says so at once, long before the other film is here. */
+  busy: boolean;
   inspector: boolean;
   settings: boolean;
 }
@@ -81,7 +84,7 @@ const empty: State = {
   g: null as unknown as Graph, cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
   mode: "stage", tab: "transcript", drawer: false, playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
   proposals: [], applied: {}, composing: false, composer: null, proposalNote: null, proposalFor: null,
-  env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, job: null, inspector: false, settings: false,
+  env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, job: null, busy: false, inspector: false, settings: false,
 };
 /** File names keep the letters of any language. */
 const fileSlug = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "film";
@@ -102,7 +105,13 @@ interface Opening { doc: CutDoc; sources: Map<string, Source>; takes?: Record<st
 
 class Room {
   state = empty;
-  doc!: CutDoc;
+  private file!: CutDoc;
+  /** Switches are written down after the picture has changed. Anyone who opens the file finds them in it. */
+  private later = new Later();
+  get doc() { this.later.settle(); return this.file; }
+  /** The second half of a press, after its answer is on screen. The next switch waits for it, so nothing trades places. */
+  private then = new Later();
+  private next(fn: () => void) { this.then.add(fn); this.keep(); }
   media = new MediaLibrary();
   director: Director | null = null;
   private abort: AbortController | null = null;
@@ -113,7 +122,10 @@ class Room {
   private takes: Record<string, string> = {};
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
-  set(patch: Partial<State>) { this.state = { ...this.state, ...patch }; for (const fn of this.listeners) fn(); }
+  set(patch: Partial<State>) {
+    if ((Object.keys(patch) as (keyof State)[]).every((k) => Object.is(patch[k], this.state[k]))) return;
+    this.state = { ...this.state, ...patch }; for (const fn of this.listeners) fn();
+  }
   tell(text: string, action?: Notice["action"]) { this.set({ notice: { text, action } }); }
   /** Good news with a way back. It leaves on its own, unlike a problem. */
   private tellOnce(text: string, action?: Notice["action"]) { this.tell(text, action); const { notice } = this.state; setTimeout(() => { if (this.state.notice === notice) this.set({ notice: null }); }, 7000); }
@@ -182,7 +194,9 @@ class Room {
     director.pause();
     const kept = this.media.reset(g, sources, clips);
     if (!kept) for (const p of director.players) p?.reset();
-    this.doc = doc;
+    this.then.settle();
+    this.later.settle(); // the last film gets what was still owed to it
+    this.file = doc;
     this.takes = takes;
     this.slotStart = null;
     this.abort?.abort();
@@ -233,7 +247,8 @@ class Room {
 
   async open(files: File[]) {
     const file = files.find((f) => /\.cut$/i.test(f.name)) ?? files[0];
-    if (!file) return;
+    if (!file || this.state.busy) return;
+    this.set({ busy: true });
     try {
       const sql = await SQL();
       let next: Opening, said: [string, string?];
@@ -262,6 +277,7 @@ class Room {
       if (back) this.tellOnce(`Opened ${file.name}. Your last film is kept.`, back);
       this.director!.play();
     } catch (e) { this.set({ job: null }); this.tell((e as Error).message || "This file could not be opened."); }
+    finally { this.set({ busy: false }); }
   }
   /** Put one take in this browser's store. A full disk must not stop anyone from editing. */
   private async store(blob: Blob, name: string, key: string | null) {
@@ -276,6 +292,7 @@ class Room {
   private lastKeep = -1e9;
   private writing: Promise<void> = Promise.resolve();
   private snapshot(): Saved {
+    this.then.settle(); // half a press is never written down
     const { tab, proposals, applied, composer, proposalNote, proposalFor, sample } = this.state;
     return { bytes: this.doc.export(), sample, media: this.takes, log: this.doc.log.slice(0, 200), time: this.director!.transport.now(), room: { tab, proposals, applied, composer, proposalNote, proposalFor }, at: Date.now() };
   }
@@ -307,7 +324,7 @@ class Room {
     await this.writing;
     if (this.state.status !== "ready" || this.state.saved === "clean") return undefined;
     try { await saveFilm("previous", this.snapshot()); } catch { return undefined; }
-    return { label: "Go back", run: () => void this.goBack() };
+    return { label: "Go back", run: () => void this.changing(() => this.goBack()) };
   }
   private async goBack() {
     const film = await loadFilm("previous");
@@ -316,7 +333,14 @@ class Room {
     this.keep();
     this.director!.play();
   }
-  async reset() {
+  /** Swapping one film for another takes a while, so the room shows it first and does it after. */
+  private async changing(fn: () => Promise<void>) {
+    if (this.state.busy) return;
+    this.set({ busy: true });
+    try { await painted(); await fn(); } finally { this.set({ busy: false }); }
+  }
+  reset() { return this.changing(() => this.restart()); }
+  private async restart() {
     try {
       const back = await this.setAside();
       await dropFilm("current");
@@ -326,11 +350,20 @@ class Room {
     } catch (e) { this.tell((e as Error).message); }
   }
 
+  /** One plan per set of switches, for as long as the film itself stays the same. */
+  private planned: { g: Graph; plans: Map<string, Plan> } | null = null;
+  private plan(g: Graph, live: Switches) {
+    if (this.planned?.g !== g) this.planned = { g, plans: new Map() };
+    const { plans } = this.planned, key = JSON.stringify(Object.entries(live).sort(([a], [b]) => (a < b ? -1 : 1)));
+    let plan = plans.get(key);
+    if (!plan) plans.set(key, (plan = resolve(g, live)));
+    return plan;
+  }
   /** Re-read the database and keep `live` playing. */
   private refresh(live: Switches = this.state.live, prefer = this.state.cut?.id) {
-    const g = this.doc.graph(), cuts = cutsOf(g), plans = new Map(cuts.map((c) => [c.id, resolve(g, c.switches)]));
+    const g = this.doc.graph(), cuts = cutsOf(g), plans = new Map(cuts.map((c) => [c.id, this.plan(g, c.switches)]));
     const cut = cuts.find((c) => c.id === prefer && same(c.switches, live)) ?? cuts.find((c) => same(c.switches, live)) ?? null;
-    this.set({ g, cuts, plans, live, cut, plan: cut ? plans.get(cut.id)! : resolve(g, live) });
+    this.set({ g, cuts, plans, live, cut, plan: cut ? plans.get(cut.id)! : this.plan(g, live) });
   }
   /** After an edit: read the file again and keep it. */
   private edited(live?: Switches) { this.refresh(live); this.keep(); }
@@ -343,33 +376,40 @@ class Room {
     this.hudTimer = setTimeout(() => this.set({ hud: null }), 3200);
   }
   private turn = 0;
+  /** Which option plays changes nothing else about the film, so the file is told later and need not be read again. */
+  private note(live: Switches, cut: NamedCut | null) {
+    const file = this.file;
+    this.later.add(() => file.setSwitches(live, cut?.id ?? null));
+    this.keep();
+  }
   private go(live: Switches, cut: NamedCut | null, message?: (l: Landing, to: number) => [string, string?]) {
-    const { state, director, doc } = this, from = state.plan, t = director!.transport.now(), turn = ++this.turn;
+    this.then.settle();
+    const { state, director, file } = this, from = state.plan, t = director!.transport.now(), turn = ++this.turn;
     if (same(live, state.live)) {
-      if (cut && cut.id !== state.cut?.id) { this.set({ cut }); this.doc.setSwitches(live, cut.id); this.edited(live); }
+      if (cut && cut.id !== state.cut?.id) { this.set({ cut }); this.note(live, cut); }
       return;
     }
-    const next = resolve(state.g, live), land = findSame(from, t, next);
+    const next = this.plan(state.g, live), land = findSame(from, t, next);
     if (state.mode === "stage") {
       // The take may still be on its way. Keep playing this cut until the other one can be shown.
       const need = director!.needs([next], land.time);
       if (need.length) {
         this.say(`Loading ${cut?.name ?? "that take"}`);
-        void this.media.ensure(need).then(() => { if (turn === this.turn && this.doc === doc) this.go(live, cut, message); });
+        void this.media.ensure(need).then(() => { if (turn === this.turn && this.file === file) this.go(live, cut, message); });
         return;
       }
       // Picture and sound first, bookkeeping after: the switch must not wait for the database.
       director!.setPlans([next], land.time, t);
     } else director!.transport.pin(land.time);
     this.set({ live, cut, plan: next });
-    this.doc.setSwitches(live, cut?.id ?? null);
-    this.edited(live);
+    this.note(live, cut);
     if (message) this.say(...message(land, land.time));
   }
   playCut(cut: NamedCut) {
     this.go({ ...cut.switches }, cut, (l) => l.kind === "moved" && l.lost ? [`Skipped \u201c${quote(l.lost.text, 36)}\u201d in ${cut.name}`, `jumped to ${clock(l.time)}`] : l.kind === "take" ? [`${cut.name}, another take`, "same word"] : [cut.name, "same word"]);
   }
   branch(sw: string, key: string) {
+    this.then.settle();
     const { g, live, cuts } = this.state, next = { ...live, [sw]: key }, name = optionLabel(g, sw, key);
     const t = this.director!.transport.now(), slot = this.state.plan.switches.find((s) => s.id === sw), inside = slot && t >= slot.start && t < slot.end;
     this.go(next, cuts.find((c) => same(c.switches, next)) ?? null, (l) => l.kind === "moved" && l.lost ? [`${name} skips \u201c${quote(l.lost.text, 36)}\u201d`, `jumped to ${clock(l.time)}`] : [name, inside ? "live now" : "waiting ahead"]);
@@ -383,6 +423,8 @@ class Room {
     const l = this.state.plan.lines.find((x) => x.id === line);
     if (l) this.seek(l.start);
   }
+  /** Leave the grid with a mix. The stage comes first, the new cut one frame later. */
+  assemble(switches: Switches) { this.setMode("stage"); this.next(() => this.keepMix(switches)); }
   keepMix(switches: Switches = this.state.live, name?: string) {
     const { g, cuts, live } = this.state, used = new Set(cuts.map((c) => c.name));
     const hit = cuts.find((c) => same(c.switches, switches));
@@ -420,6 +462,7 @@ class Room {
   /** Where the grid's clock starts inside the film, when it is auditioning a single slot. */
   slotStart: number | null = null;
   setMode(mode: Mode) {
+    this.then.settle();
     if (mode === this.state.mode) return;
     if (this.slotStart !== null) { const tr = this.director!.transport; tr.pin(this.slotStart + Math.min(tr.now(), tr.duration)); this.slotStart = null; }
     this.set({ mode, commenting: false, draft: null });
@@ -445,9 +488,13 @@ class Room {
   saveDraft(text: string) {
     const { draft: d, live, cut } = this.state;
     if (!d || !text.trim()) return;
-    const id = this.doc.addComment({ text: text.trim(), at: d.at, switches: live, x: d.x, y: d.y, event: d.event, line: d.line, quote: d.quote, cut: cut?.id ?? null });
-    this.set({ draft: null, commenting: false, focusComment: id, tab: "comments", drawer: true });
-    this.edited();
+    // The drawer slides in first, and the comment is in it one frame later.
+    this.set({ draft: null, commenting: false, tab: "comments", drawer: true });
+    this.next(() => {
+      const id = this.doc.addComment({ text: text.trim(), at: d.at, switches: live, x: d.x, y: d.y, event: d.event, line: d.line, quote: d.quote, cut: cut?.id ?? null });
+      this.set({ focusComment: id });
+      this.edited();
+    });
   }
   resolveComment(id: string, done: boolean) { this.doc.setCommentResolved(id, done); this.edited(); }
   jumpToComment(c: Comment) {
@@ -524,14 +571,21 @@ class Room {
     }
   }
   accept(p: Proposal) {
-    const cut = applyProposal(this.doc, p);
-    this.set({ applied: { ...this.state.applied, [p.id]: cut.id } });
-    this.edited();
+    if (this.state.applied[p.id] === "") return; // on its way
     this.setMode("stage");
-    this.go({ ...cut.switches }, this.state.cuts.find((c) => c.id === cut.id)!);
-    this.seekToNews(p);
-    this.say(`${cut.name} added, nothing was replaced`, `press ${this.state.cuts.length}`);
-    void this.addThumbs();
+    // The card says so first. The cut is built one frame later.
+    const before = this.state.applied;
+    this.set({ applied: { ...before, [p.id]: "" } });
+    this.next(() => {
+      let cut: NamedCut;
+      try { cut = applyProposal(this.doc, p); } catch (e) { this.set({ applied: before }); throw e; }
+      this.set({ applied: { ...before, [p.id]: cut.id } });
+      this.edited();
+      this.go({ ...cut.switches }, this.state.cuts.find((c) => c.id === cut.id)!);
+      this.seekToNews(p);
+      this.say(`${cut.name} added, nothing was replaced`, `press ${this.state.cuts.length}`);
+      void this.addThumbs();
+    });
   }
   /** Show what is new right away: move to the first slot the proposal built. */
   private seekToNews(p: Proposal) {
@@ -552,17 +606,17 @@ class Room {
     const asset = this.wordless, sound = asset && this.media.get(asset);
     if (!asset || this.state.job) return;
     if (!sound || !sound.sound || !sound.peaks) return this.tell("The sound of this take is not in memory, so it cannot be transcribed.");
-    const doc = this.doc, abort = new AbortController(), cancel = () => abort.abort();
-    this.set({ job: { label: "Writing down the words", progress: 0, cancel } });
+    const doc = this.doc, abort = new AbortController(), { cancel, show, over } = this.task("Writing down the words", abort);
+    show(0);
     try {
       const { transcribe } = await import("./transcribe.ts");
-      const lines = await transcribe(sound.sound, sound.peaks, this.keyHeaders("openai", false), (p) => this.set({ job: { label: "Writing down the words", progress: p, cancel } }), abort.signal);
-      if (this.doc !== doc) return;
+      const lines = await transcribe(sound.sound, sound.peaks, this.keyHeaders("openai", false), show, abort.signal);
+      if (over() || this.doc !== doc) return;
       if (!lines.length) throw new Error("The transcript came back empty. Is anyone speaking?");
       this.doc.applyTranscript(asset, lines);
       this.edited();
       this.finish("Transcript ready", `${lines.reduce((n, l) => n + l.words.length, 0)} words`);
-    } catch (e) { this.set({ job: null }); if (!abort.signal.aborted) this.tell((e as Error).message); }
+    } catch (e) { if (over()) return; cancel(); this.tell((e as Error).message); }
   }
 
   // ---- out ----
@@ -573,21 +627,32 @@ class Room {
     this.set({ job });
     this.jobTimer = setTimeout(() => { if (this.state.job === job) this.set({ job: null }); }, 4200);
   }
+  /**
+   * The note of one long piece of work. Stopping takes the note away at once. What was running may need
+   * a moment to notice, and must not touch the note of whatever was started since.
+   */
+  private task(label: string, abort: AbortController) {
+    const over = () => abort.signal.aborted, cancel = () => { if (!over()) { abort.abort(); this.set({ job: null }); } };
+    return { over, cancel, show: (progress: number | null) => { if (!over()) this.set({ job: { label, progress, cancel } }); } };
+  }
   /** Every export goes through here: it says what it is doing, and it never fails in silence. */
   private async out(name: string, label: string, make: (progress: (p: number | null) => void, signal: AbortSignal) => Promise<Blob | { blob: Blob; note?: string }>) {
     if (this.state.job && !this.state.job.done) return;
-    const abort = new AbortController(), show = (progress: number | null) => this.set({ job: { label, progress, cancel: () => abort.abort() } });
+    const abort = new AbortController(), { cancel, show, over } = this.task(label, abort);
     clearTimeout(this.jobTimer);
     show(null);
     try {
+      await painted(); // the note is on screen before the work starts
+      if (abort.signal.aborted) return;
       const made = await make(show, abort.signal), { blob, note } = made instanceof Blob ? { blob: made, note: undefined } : made;
       if (abort.signal.aborted) throw new Error("Stopped");
       if (!blob.size) throw new Error("The export came out empty.");
       save(blob, name);
       this.finish(name, note ? `${sizeOf(blob.size)}. ${note}` : sizeOf(blob.size));
     } catch (e) {
-      this.set({ job: null });
-      if (!abort.signal.aborted) this.tell(`${name} was not made. ${(e as Error).message}`);
+      if (over()) return;
+      cancel();
+      this.tell(`${name} was not made. ${(e as Error).message}`);
     }
   }
   private get project() { return fileSlug(String(this.state.g.film.meta.title ?? "film")); }
@@ -683,4 +748,16 @@ async function probe(file: File) {
 }
 
 export const room = new Room();
-export const useRoom = () => useSyncExternalStore(room.subscribe, () => room.state, () => empty);
+/**
+ * The named parts of the room. A component is drawn again only when one of them changes, so the button
+ * that was pressed does not wait for everything else on the page.
+ */
+export function useRoom<K extends keyof State>(...keys: K[]): Pick<State, K> {
+  const last = useRef<Pick<State, K> | null>(null);
+  const pick = (from: State) => {
+    const had = last.current;
+    if (had && keys.every((k) => Object.is(had[k], from[k]))) return had;
+    return (last.current = Object.fromEntries(keys.map((k) => [k, from[k]])) as Pick<State, K>);
+  };
+  return useSyncExternalStore(room.subscribe, () => pick(room.state), () => pick(empty));
+}

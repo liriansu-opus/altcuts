@@ -111,7 +111,21 @@ npm run build
 npm run sample          # rebuild the bundled film from its takes
 npm run takes -- <dir>  # build a film from a folder of your own takes
 npm run check:public    # look for keys and private paths before you push
+npm run perf:editor     # time every control, after a build
 ```
+
+### Timing every control
+
+```sh
+npm run build
+npm run perf:editor
+npm run perf:editor -- --url https://altcuts.example.com --runs 7 --budget 50 --out report.json
+npm run perf:editor -- --only "map|drawer" --runs 3
+```
+
+The script serves the production build on a free port and opens it at 1440 × 900 in [ego lite](https://lite.ego.app), a browser that works in the background. It presses each control with real input, on the stage, in the drawer, the menus and the Audition Grid. Every press gets two numbers, both counted from the moment of the input: the browser's own Event Timing, and the second frame after a change a person could see. The worse one counts. The run passes, with exit code 0, when p95 and max stay within the budget for every control, keys pressed in a hurry end in the right place, and the page reports no error. No press is left out.
+
+The last lines give the time an empty page takes to answer on that machine, since nothing can be faster than that. Other heavy work on the computer slows every number, so close it first. What the script does not cover is listed in the report under `unmeasured`. The one to know: while a film plays, the browser at times draws the whole page at the film's 30 frames a second, mostly in the grid and just after leaving it. A key pressed then took up to 72 ms. The script waits for full rate before each press.
 
 | Path | Holds |
 | --- | --- |
@@ -121,6 +135,7 @@ npm run check:public    # look for keys and private paths before you push
 | `lib/persist.ts` | Keeping the film in this browser |
 | `components` | The interface |
 | `samples` | Source of the bundled film |
+| `scripts/perf` | What `perf:editor` presses, and how it times it |
 
 ## Credit
 

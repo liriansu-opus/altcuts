@@ -16,6 +16,7 @@
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "sample": "node --experimental-strip-types scripts/build-sample.mjs",
     "takes": "node --experimental-strip-types --no-warnings scripts/takes.mjs",
+    "perf:editor": "node scripts/perf-editor.mjs",
     "check:public": "node scripts/check-public.mjs"
   },
   "dependencies": {

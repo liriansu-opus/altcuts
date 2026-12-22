@@ -6,7 +6,7 @@
  * Names stay out of the picture until someone points at a branch. A slot with more options than fit
  * folds the rest behind "+3"; unfolded, it scrolls.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { signed } from "@/lib/cut/align.ts";
 import { KEY, commentsOf, optionsOf, slotsOf, verdictOf } from "@/lib/cut/meta.ts";
 import { resolve } from "@/lib/cut/resolve.ts";
@@ -16,7 +16,7 @@ import { labelOf, placeOf, possible, room, useRoom } from "@/lib/store.ts";
 import { DiffLines } from "./CutCard.tsx";
 import { dot, glyphs } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
-import { useTick } from "./useTick.ts";
+import { CREEP, useTick } from "./useTick.ts";
 
 interface Bar { sw: string; key: string; label: string; note: string; x: number; y: number; w: number; h: number; tw: number; d: number; wave: string; verdict: Verdict | null; reason: string; active: boolean; origin: string }
 interface Col { sw: string; label: string; x0: number; x1: number; bars: Bar[]; scrolls: boolean; more: number; moreY: number; killed: { key: string; label: string; reason?: string }[] }
@@ -32,6 +32,17 @@ function useOptions(g: Graph) {
   }))), [g]);
 }
 
+/** Switching a cut moves no option, so the dots of all of them are kept from one switch to the next. */
+const waves = new WeakMap<ReturnType<typeof useOptions>, Map<string, string>>();
+function waveOf(sizes: ReturnType<typeof useOptions>, id: `${string}/${string}`, pps: number, x: number, h: number, arrived: number) {
+  const known = waves.get(sizes) ?? waves.set(sizes, new Map()).get(sizes)!, key = [id, pps, x, h, arrived].join();
+  let d = known.get(key);
+  if (d === undefined) {
+    if (known.size > 200) known.clear(); // a window being resized asks for a new width every frame
+    known.set(key, (d = wave(sizes.get(id)!.segs, pps, x, h)));
+  }
+  return d;
+}
 /** Sound as columns of dots, one to five high. */
 function wave(segs: { at: number; len: number; asset: string | null; in: number }[], pps: number, x: number, h: number) {
   let d = "";
@@ -49,7 +60,7 @@ function wave(segs: { at: number; len: number; asset: string | null; in: number 
   return d;
 }
 
-function layout(g: Graph, live: Switches, cuts: NamedCut[], sizes: ReturnType<typeof useOptions>, W: number, H: number, open: boolean, zoom: number) {
+function layout(g: Graph, live: Switches, cuts: NamedCut[], sizes: ReturnType<typeof useOptions>, W: number, H: number, open: boolean, zoom: number, arrived: number) {
   const slots = slotsOf(g), size = (sw: string, key: string) => sizes.get(`${sw}/${key}`)!, space = H - TOP - FOOT, cap = Math.max(3, Math.floor(space / ROW)), lanes = cuts.slice(0, 3);
   const alive = slots.map((s) => optionsOf(g, s.switch).filter((o) => verdictOf(o.meta)?.tag !== "KILL" || live[s.switch] === o.optionKey));
   // Folded, a slot keeps what plays now, then what someone marked, then the oldest.
@@ -76,8 +87,8 @@ function layout(g: Graph, live: Switches, cuts: NamedCut[], sizes: ReturnType<ty
     const x0 = x, x1 = x + wide[i];
     x = x1 + GAP;
     const bars = list.map((o, k): Bar => {
-      const { d, segs } = size(s.switch, o.optionKey!), bx = x0 + thumb + 6, y = (laned ? mid + (homes[k] - 1) * lane : first + k * step) - h / 2, v = verdictOf(o.meta);
-      return { sw: s.switch, key: o.optionKey!, label: labelOf(o.meta, o.optionKey!), note: String(o.meta[KEY.note] ?? ""), x: bx, y, w: Math.max(3, d * pps), h, tw: thumb, d, wave: wave(segs, pps, bx, h), verdict: v?.tag ?? null, reason: v?.reason ?? "", active: live[s.switch] === o.optionKey, origin: String(o.meta[KEY.origin] ?? "") };
+      const { d } = size(s.switch, o.optionKey!), bx = x0 + thumb + 6, y = (laned ? mid + (homes[k] - 1) * lane : first + k * step) - h / 2, v = verdictOf(o.meta);
+      return { sw: s.switch, key: o.optionKey!, label: labelOf(o.meta, o.optionKey!), note: String(o.meta[KEY.note] ?? ""), x: bx, y, w: Math.max(3, d * pps), h, tw: thumb, d, wave: waveOf(sizes, `${s.switch}/${o.optionKey}`, pps, bx, h, arrived), verdict: v?.tag ?? null, reason: v?.reason ?? "", active: live[s.switch] === o.optionKey, origin: String(o.meta[KEY.origin] ?? "") };
     });
     const killed = optionsOf(g, s.switch).filter((o) => verdictOf(o.meta)?.tag === "KILL").map((o) => ({ key: o.optionKey!, label: labelOf(o.meta, o.optionKey!), reason: verdictOf(o.meta)?.reason }));
     return { sw: s.switch, label: s.label, x0, x1, bars, scrolls: over, more, moreY: first + list.length * step, killed };
@@ -104,17 +115,18 @@ function wires(cols: Col[], mid: number, W: number, pick: (b: Bar) => boolean) {
   return d;
 }
 
-export function CutMap() {
-  const s = useRoom(), { g, live, plan, thumbs, cuts } = s, box = useRef<HTMLDivElement>(null), [size, setSize] = useState({ w: 0, h: 0 });
+export const CutMap = memo(function CutMap() {
+  const s = useRoom("g", "live", "plan", "thumbs", "cuts", "cut", "arrived"), { g, live, plan, thumbs, cuts } = s, box = useRef<HTMLDivElement>(null), [size, setSize] = useState({ w: 0, h: 0 });
   useEffect(() => {
     const ro = new ResizeObserver(([e]) => setSize({ w: Math.floor(e.contentRect.width), h: Math.floor(e.contentRect.height) }));
     ro.observe(box.current!);
     return () => ro.disconnect();
   }, []);
   const [unfolded, setUnfolded] = useState(false), [zoom, setZoom] = useState(1), pane = useRef<HTMLDivElement>(null), [scroll, setScroll] = useState({ x: 0, y: 0 });
-  const sizes = useOptions(g), { cols: still, mid: middle, width, height, folds, most } = useMemo(() => layout(g, live, cuts, sizes, size.w < 620 ? 900 : size.w, Math.max(110, size.h - AXIS), unfolded, zoom), [g, live, cuts, sizes, size, unfolded, zoom, s.arrived]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sizes = useOptions(g), { cols: still, mid: middle, width, height, folds, most } = useMemo(() => layout(g, live, cuts, sizes, size.w < 620 ? 900 : size.w, Math.max(110, size.h - AXIS), unfolded, zoom, s.arrived), [g, live, cuts, sizes, size, unfolded, zoom, s.arrived]);
   const open = unfolded && folds, tall = Math.max(110, size.h - AXIS), down = open ? scroll.y : 0, mid = middle + down, cols = useMemo(() => follow(still, down), [still, down]);
   const active = useMemo(() => new Map(cols.flatMap((c) => c.bars.filter((b) => b.active).map((b) => [c.sw, b] as const))), [cols]);
+  const passed = useMemo(() => [...active.values()].map((b) => b.wave.replace(/ (-?[\d.]+)h0/g, (_, y: string) => ` ${(Number(y) + b.y).toFixed(1)}h0`)), [active]);
   const marks = useMemo(() => {
     const at = (t: number) => { const w = plan.switches.find((x) => t >= x.start - 1e-6 && t < x.end), b = w && active.get(w.id); return w && b ? { x: b.x + ((t - w.start) / Math.max(0.01, w.end - w.start)) * b.w, b } : null; };
     return {
@@ -123,8 +135,9 @@ export function CutMap() {
     };
   }, [g, plan, active]);
 
-  // The playhead rides the live route. Between slots it glides instead of jumping.
-  const head = useRef<SVGGElement>(null), bead = useRef<SVGCircleElement>(null), past = useRef<SVGRectElement>(null), pos = useRef({ x: 0, y: 0 });
+  // The playhead rides the live route. Between slots it glides instead of jumping. It moves on every frame, so it
+  // and what it has passed are layers of their own: inside the map, each step would draw all those dots again.
+  const head = useRef<HTMLDivElement>(null), bead = useRef<HTMLElement>(null), past = useRef<HTMLDivElement>(null), sheet = useRef<HTMLDivElement>(null), pos = useRef({ x: 0, y: 0 });
   const touched = useRef(0);
   useTick((t, playing) => {
     const w = plan.switches.find((x) => t < x.end - 1e-4) ?? plan.switches.at(-1), b = w && active.get(w.id);
@@ -133,11 +146,15 @@ export function CutMap() {
     const x = b.x + (Math.min(1, Math.max(0, (t - w.start) / Math.max(0.01, w.end - w.start)))) * b.w, y = b.y + b.h / 2, p = pos.current;
     p.x += (x - p.x) * 0.38; p.y += (y - p.y) * 0.38;
     if (Math.abs(x - p.x) < 0.05) p.x = x;
-    head.current.setAttribute("transform", `translate(${p.x.toFixed(2)} 0)`);
-    bead.current.setAttribute("cy", p.y.toFixed(2));
-    past.current?.setAttribute("width", Math.max(0, p.x).toFixed(1));
+    if (Math.abs(y - p.y) < 0.05) p.y = y;
+    head.current.style.transform = `translateX(${p.x.toFixed(2)}px)`;
+    bead.current.style.transform = `translateY(${p.y.toFixed(2)}px)`;
+    // A window as wide as the map slides over it, and the sheet inside slides back. Nothing is drawn again.
+    const seen = Math.max(0, p.x) - width;
+    if (past.current && sheet.current) { past.current.style.transform = `translateX(${seen.toFixed(2)}px)`; sheet.current.style.transform = `translateX(${(-seen).toFixed(2)}px)`; }
     // Zoomed in, the map turns the page when the playhead reaches the edge.
     if (playing && width > size.w && performance.now() - touched.current > 2500 && (p.x < el.scrollLeft + 8 || p.x > el.scrollLeft + size.w - 24)) { touched.current = performance.now() - 1500; el.scrollTo({ left: Math.max(0, p.x - 60), behavior: "smooth" }); }
+    return p.x !== x || p.y !== y || (playing && b.w / Math.max(0.01, w.end - w.start) > CREEP);
   });
   // Unfolded, bring the live branch into view when it changes.
   useEffect(() => {
@@ -151,6 +168,15 @@ export function CutMap() {
   const enter = (b: { sw: string; key: string }) => { clearTimeout(timer.current); timer.current = setTimeout(() => { setHover(b); setTray(null); }, hover ? 40 : 130); };
   const leave = () => { clearTimeout(timer.current); timer.current = setTimeout(() => setHover(null), 180); };
   const over = hover && cols.flatMap((c) => c.bars).find((b) => b.sw === hover.sw && b.key === hover.key);
+  const does = useRef<Does>(null!);
+  does.current = {
+    enter, leave, point: setHover,
+    press: (b, el, x) => {
+      if (!b.active) { room.branch(b.sw, b.key); return; }
+      const w = plan.switches.find((x) => x.id === b.sw), k = (x - el.ownerSVGElement!.getBoundingClientRect().left - b.x) / b.w;
+      if (w) room.seek(w.start + Math.min(0.99, Math.max(0, k)) * (w.end - w.start));
+    },
+  };
   const films = possible(g), wired = useMemo(() => ({ all: wires(cols, mid, width, () => true), live: wires(cols, mid, width, (b) => b.active) }), [cols, mid, width]);
   // A lane carries its number where it starts, as long as its cut has an opening to itself.
   const keys = cuts.slice(0, 3).flatMap((c, i) => { const col = cols[0], b = col?.bars.find((x) => x.key === c.switches[col.sw]); return b && cuts.slice(0, 3).findIndex((x) => x.switches[col.sw] === b.key) === i ? [{ cut: c, n: i + 1, y: level(b) }] : []; });
@@ -166,30 +192,15 @@ export function CutMap() {
       <div className="map-box" ref={box}>
         <div className="map-pane" ref={pane} onScroll={(e) => setScroll({ x: e.currentTarget.scrollLeft, y: e.currentTarget.scrollTop })} onWheel={() => { touched.current = performance.now(); setHover(null); }} data-testid="map-pane">
         {size.w > 0 && (
+          <div className="map-sheet" style={{ width, height }}>
           <svg width={width} height={height} role="group" aria-label="Branching cut map">
-            <clipPath id="past"><rect ref={past} x="0" y="0" width="0" height={height} /></clipPath>
             <path className="wire" d={wired.all} />
             <path className="wire on" d={wired.live} />
             <circle className="joint" cx="4" cy={mid} r="2.6" /><circle className="joint" cx={width - 4} cy={mid} r="2.6" />
             {keys.map((k) => { const at = glyphs(String(k.n), LEFT - 22, k.y - 6.75, 2.7); return (
               <g key={k.cut.id} className={`lane${s.cut?.id === k.cut.id ? " on" : ""}`} onClick={() => room.playCut(k.cut)}><rect x={LEFT - 24} y={k.y - 11} width="18" height="22" /><path className="dots" d={at.d} strokeWidth="2.2" /></g>
             ); })}
-            {cols.flatMap((c) => c.bars).map((b) => (
-              <g key={`${b.sw}/${b.key}`} className={`bar${b.active ? " on" : ""}${over === b ? " over" : ""}`} role="button" tabIndex={0} aria-pressed={b.active} aria-label={`${b.label}, ${b.d.toFixed(1)} seconds`} data-testid={`branch-${b.sw}-${b.key}`}
-                onMouseEnter={() => enter(b)} onMouseLeave={leave} onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) setHover(b); }} onBlur={leave}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); room.branch(b.sw, b.key); } }}
-                onClick={(e) => {
-                  if (!b.active) { room.branch(b.sw, b.key); return; }
-                  const w = plan.switches.find((x) => x.id === b.sw), r = e.currentTarget.ownerSVGElement!.getBoundingClientRect(), k = (e.clientX - r.left - b.x) / b.w;
-                  if (w) room.seek(w.start + Math.min(0.99, Math.max(0, k)) * (w.end - w.start));
-                }}>
-                <rect className="hit" x={b.x - b.tw - 10} y={b.y - 6} width={b.w + b.tw + 14} height={b.h + 12} />
-                <path className="dots" d={b.wave} transform={`translate(0 ${b.y})`} strokeWidth="1.9" />
-                {b.active && <path className="dots past" d={b.wave.replace(/ (-?[\d.]+)h0/g, (_, y: string) => ` ${(Number(y) + b.y).toFixed(1)}h0`)} strokeWidth="1.9" clipPath="url(#past)" />}
-                {thumbs.get(`${b.sw}/${b.key}`) ? <image href={thumbs.get(`${b.sw}/${b.key}`)} x={b.x - b.tw - 6} y={b.y} width={b.tw} height={b.h} preserveAspectRatio="xMidYMid slice" clipPath="inset(0 round 4px)" /> : <rect className="body" x={b.x - b.tw - 6} y={b.y} width={b.tw} height={b.h} rx="4" />}
-                {(b.verdict || isNew(b.origin)) && <text className={`tag ${b.verdict ?? ""}`} x={b.x - b.tw - 6} y={b.y - 3}>{b.verdict ?? "NEW"}</text>}
-              </g>
-            ))}
+            {cols.flatMap((c) => c.bars).map((b) => <Option key={`${b.sw}/${b.key}`} bar={b} over={over === b} still={thumbs.get(`${b.sw}/${b.key}`)} does={does} />)}
             {cols.map((c) => c.more > 0 && (
               <g key={c.sw} className="more" role="button" tabIndex={0} aria-label={`Show ${c.more} more in ${c.label}`} data-testid={`more-${c.sw}`} onClick={() => setUnfolded(true)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); setUnfolded(true); } }}>
                 <rect x={c.x0} y={c.moreY - 10} width={36} height={20} rx="10" /><text x={c.x0 + 18} y={c.moreY + 4} textAnchor="middle">+{c.more}</text>
@@ -197,8 +208,10 @@ export function CutMap() {
             ))}
             {marks.overlays.map((o) => <rect key={o.id} className="roll" x={o.x} y={o.y} width={o.w} height="1" />)}
             {marks.notes.map((n) => <circle key={n.id} className="note" cx={n.x} cy={n.y - 4} r="2.2" />)}
-            <g ref={head} className="head"><line y1={TOP - 10} y2={height} /><circle ref={bead} r="3.5" /></g>
           </svg>
+          <div className="past" ref={past}><div ref={sheet}><svg width={width} height={height} aria-hidden="true">{passed.map((d, i) => <path key={i} className="dots" d={d} strokeWidth="1.9" />)}</svg></div></div>
+          <div className="head" ref={head}><i style={{ top: TOP - 10 }} /><b ref={bead} /></div>
+          </div>
         )}
         </div>
         {size.w > 0 && cols.map((c) => (
@@ -212,10 +225,27 @@ export function CutMap() {
       </div>
     </div>
   );
-}
+});
+
+interface Does { enter: (b: Bar) => void; leave: () => void; point: (b: Bar) => void; press: (b: Bar, el: SVGGElement, x: number) => void }
+const alike = (a: Bar, b: Bar) => (Object.keys(a) as (keyof Bar)[]).every((k) => a[k] === b[k]);
+/** One option. A switch redraws the two that trade places and leaves the others alone. */
+const Option = memo(function Option({ bar: b, over, still, does }: { bar: Bar; over: boolean; still?: string; does: RefObject<Does> }) {
+  return (
+    <g className={`bar${b.active ? " on" : ""}${over ? " over" : ""}`} role="button" tabIndex={0} aria-pressed={b.active} aria-label={`${b.label}, ${b.d.toFixed(1)} seconds`} data-testid={`branch-${b.sw}-${b.key}`}
+      onMouseEnter={() => does.current.enter(b)} onMouseLeave={() => does.current.leave()} onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) does.current.point(b); }} onBlur={() => does.current.leave()}
+      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); room.branch(b.sw, b.key); } }}
+      onClick={(e) => does.current.press(b, e.currentTarget, e.clientX)}>
+      <rect className="hit" x={b.x - b.tw - 10} y={b.y - 6} width={b.w + b.tw + 14} height={b.h + 12} />
+      <path className="dots" d={b.wave} transform={`translate(0 ${b.y})`} strokeWidth="1.9" />
+      {still ? <image href={still} x={b.x - b.tw - 6} y={b.y} width={b.tw} height={b.h} preserveAspectRatio="xMidYMid slice" clipPath="inset(0 round 4px)" /> : <rect className="body" x={b.x - b.tw - 6} y={b.y} width={b.tw} height={b.h} rx="4" />}
+      {(b.verdict || isNew(b.origin)) && <text className={`tag ${b.verdict ?? ""}`} x={b.x - b.tw - 6} y={b.y - 3}>{b.verdict ?? "NEW"}</text>}
+    </g>
+  );
+}, (a, b) => a.over === b.over && a.still === b.still && alike(a.bar, b.bar));
 
 function BranchCard({ bar, slot, x, y, W, H, plan, onEnter, onLeave }: { bar: Bar; slot: string; x: number; y: number; W: number; H: number; plan: Plan; onEnter: () => void; onLeave: () => void }) {
-  const { g, live } = useRoom(), to = useMemo(() => resolve(g, { ...live, [bar.sw]: bar.key }), [g, live, bar.sw, bar.key]);
+  const { g, live } = useRoom("g", "live"), to = useMemo(() => resolve(g, { ...live, [bar.sw]: bar.key }), [g, live, bar.sw, bar.key]);
   // Killing asks first, since the branch leaves the map. The other two are marked at once and may get a reason after.
   const [ask, setAsk] = useState<Verdict | null>(null), [why, setWhy] = useState("");
   useEffect(() => { setAsk(null); setWhy(""); }, [bar.sw, bar.key]);

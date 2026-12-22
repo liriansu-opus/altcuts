@@ -9,6 +9,18 @@ import type { MediaLibrary } from "./media.ts";
 
 interface Lane { el: HTMLVideoElement; asset: string | null; target: number; askedAt: number; painted: boolean; seeking: boolean }
 
+/**
+ * Videos that left the page. Letting go of a decoder can hold up a frame, and the grid has six of them, so they
+ * go one at a time, once the next view is on screen.
+ */
+const spent: HTMLVideoElement[] = [];
+let freeing: ReturnType<typeof setTimeout> | undefined;
+function release(el: HTMLVideoElement) {
+  spent.push(el);
+  const next = () => { const v = spent.shift(); v?.removeAttribute("src"); v?.load(); freeing = spent.length ? setTimeout(next, 30) : undefined; };
+  freeing ??= setTimeout(next, 120);
+}
+
 export class Deck {
   private lanes: [Lane, Lane];
   private front = 0;
@@ -116,5 +128,5 @@ export class Deck {
   /** True when `asset` is what the viewer sees, close to `time`. */
   showing(asset: string, time: number) { const f = this.lanes[this.front]; return this.ready(f, asset) && Math.abs(f.el.currentTime - time) < 0.25; }
   state() { const f = this.lanes[this.front]; return { asset: f.asset, time: f.el.currentTime, readyState: f.el.readyState, standby: this.lanes[1 - this.front].asset, standbyReady: this.lanes[1 - this.front].el.readyState }; }
-  dispose() { for (const l of this.lanes) { l.el.pause(); l.el.removeAttribute("src"); l.el.load(); l.el.remove(); } }
+  dispose() { for (const { el } of this.lanes) { el.pause(); el.remove(); release(el); } }
 }

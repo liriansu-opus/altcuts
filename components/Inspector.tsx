@@ -1,6 +1,6 @@
 "use client";
 /** The file itself: what is in the SQLite database right now, and every change made since it was opened. */
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { KEY, verdictOf } from "@/lib/cut/meta.ts";
 import type { CutNode } from "@/lib/cut/types.ts";
 import { labelOf, room, useRoom } from "@/lib/store.ts";
@@ -15,8 +15,8 @@ const LAYERS: [string, string, string[]][] = [
 ];
 const GLYPH: Record<string, string> = { sequence: "→", stack: "≡", switch: "⑂", media: "▪", code: "‹›" };
 
-export function Inspector() {
-  const s = useRoom(), [view, setView] = useState<"tree" | "log">("tree"), counts = useMemo(() => new Map(room.doc.counts().map((c) => [c.table, c.rows])), [s.g]);
+export const Inspector = memo(function Inspector() {
+  const s = useRoom("g", "fileName", "live", "cut", "saved"), [view, setView] = useState<"tree" | "log">("tree"), counts = useMemo(() => new Map(room.doc.counts().map((c) => [c.table, c.rows])), [s.g]);
   useEffect(() => { const esc = (e: KeyboardEvent) => { if (e.key === "Escape") room.set({ inspector: false }); }; addEventListener("keydown", esc); return () => removeEventListener("keydown", esc); }, []);
   const ms = room.director!.lastSwitch.ms;
   return (
@@ -30,9 +30,9 @@ export function Inspector() {
       <footer><button className="btn solid wide" onClick={() => void room.downloadCut()}><Icon name="down" size={14} />Download .cut</button><p>{ms > 0 ? `Last hot switch reached the screen in ${Math.round(ms)} ms. ` : ""}Open the file with <code>sqlite3</code>.</p></footer>
     </aside>
   );
-}
-function Branch({ id, depth, on }: { id: string; depth: number; on: boolean }) {
-  const { g, live } = useRoom(), n = g.nodes.get(id), kids = g.children.get(id) ?? [], [open, setOpen] = useState(depth < 2);
+});
+const Branch = memo(function Branch({ id, depth, on }: { id: string; depth: number; on: boolean }) {
+  const { g, live } = useRoom("g", "live"), n = g.nodes.get(id), kids = g.children.get(id) ?? [], [open, setOpen] = useState(depth < 2);
   if (!n) return null;
   const v = verdictOf(n.meta), name = labelOf(n.meta, String(n.meta.title ?? n.id));
   const row = <><i>{GLYPH[n.kind] ?? "·"}</i><code>{n.kind}</code><span>{n.optionKey || n.kind === "switch" || !depth ? name : what(n)}</span>{v && <em className={`tag ${v.tag}`}>{v.tag}</em>}</>;
@@ -42,10 +42,10 @@ function Branch({ id, depth, on }: { id: string; depth: number; on: boolean }) {
       {open && kids.map((k) => <Branch key={k.id} id={k.id} depth={depth + 1} on={on && (n.kind !== "switch" || live[n.id] === k.optionKey)} />)}
     </div>
   );
-}
+});
 const what = (n: CutNode) => (n.asset ? `${n.asset} ${n.in ? `${n.in[0]}/${n.in[1]}` : ""}${n.out ? ` to ${n.out[0]}/${n.out[1]}` : ""}` : String(n.meta[KEY.label] ?? n.id));
 function Log() {
-  useRoom();
+  useRoom("g", "live", "cut", "saved");
   if (!room.doc.log.length) return <p className="note-box">Nothing has changed since this file was opened. Switch a cut and watch.</p>;
   return <div className="log">{room.doc.log.map((e) => (
     <details key={e.id}><summary><span>{e.label}</span><small className="num">{e.patch.length} {e.patch.length === 1 ? "change" : "changes"}</small></summary><pre>{JSON.stringify(e.patch, null, 2)}</pre></details>

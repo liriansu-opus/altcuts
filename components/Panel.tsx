@@ -1,5 +1,5 @@
 "use client";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { clock, signed } from "@/lib/cut/align.ts";
 import { previewProposal, type Proposal } from "@/lib/cut/assemble.ts";
 import { commentsOf, optionLabel, slotsOf } from "@/lib/cut/meta.ts";
@@ -12,8 +12,8 @@ import { useTick } from "./useTick.ts";
 const TABS: [Tab, string][] = [["transcript", "Transcript"], ["proposals", "Proposals"], ["comments", "Comments"]];
 
 /** The drawer. It stays for a moment after it closes, so it can be seen leaving. */
-export function Panel() {
-  const s = useRoom(), n = openComments(s.g).length, [here, setHere] = useState(s.drawer);
+export const Panel = memo(function Panel() {
+  const s = useRoom("g", "drawer", "tab"), n = openComments(s.g).length, [here, setHere] = useState(s.drawer);
   useEffect(() => {
     if (s.drawer) { setHere(true); return; }
     const t = setTimeout(() => setHere(false), 260);
@@ -29,13 +29,13 @@ export function Panel() {
       <div className="panel-body" key={s.tab}>{s.tab === "transcript" ? <Transcript /> : s.tab === "proposals" ? <Proposals /> : <Comments />}</div>
     </aside>
   );
-}
+});
 
 // ---- transcript ----
 interface Entry { line: Line; live: boolean }
 
 function Transcript() {
-  const s = useRoom(), { g, plan, plans, cuts } = s;
+  const s = useRoom("g", "plan", "plans", "cuts", "live", "job", "ai", "env"), { g, plan, plans, cuts } = s;
   const groups = useMemo(() => slotsOf(g).map((slot) => {
     const live = plan.lines.filter((l) => l.slot === slot.switch), out: Entry[] = live.map((line) => ({ line, live: true })), said = new Set(plan.lines.map((l) => l.id));
     // Lines other cuts say here, so what this cut leaves out stays readable.
@@ -111,7 +111,7 @@ function Phrase({ line, index }: { line: Line; index: number }) {
 
 // ---- proposals ----
 function Proposals() {
-  const s = useRoom(), [intent, setIntent] = useState(""), settings = s.settings, setSettings = (on: boolean) => room.set({ settings: on }), live = room.liveProvider;
+  const s = useRoom("g", "settings", "proposals", "proposalFor", "proposalNote", "composing", "composer", "ai", "env"), [intent, setIntent] = useState(""), settings = s.settings, setSettings = (on: boolean) => room.set({ settings: on }), live = room.liveProvider;
   const comment = s.proposalFor ? commentsOf(s.g).find((c) => c.id === s.proposalFor) : null;
   return (
     <div className="proposals">
@@ -135,21 +135,21 @@ function Proposals() {
     </div>
   );
 }
-function ProposalCard({ p }: { p: Proposal }) {
-  const s = useRoom(), done = s.applied[p.id], cut = s.cuts.find((c) => c.id === done), base = s.plans.get(p.base), view = useMemo(() => { try { return previewProposal(s.g, p); } catch { return null; } }, [s.g, p]);
+const ProposalCard = memo(function ProposalCard({ p }: { p: Proposal }) {
+  const s = useRoom("g", "applied", "cuts", "plans"), built = s.applied[p.id], cut = s.cuts.find((c) => c.id === built), done = cut || built === "", base = s.plans.get(p.base), view = useMemo(() => { try { return previewProposal(s.g, p); } catch { return null; } }, [s.g, p]);
   if (!view) return null;
   return (
-    <article className={`proposal${cut ? " done" : ""}`} data-testid="proposal">
+    <article className={`proposal${done ? " done" : ""}`} data-testid="proposal">
       <h3>{p.title}<span className="num">{clock(view.duration)}{base && <em>{signed(view.duration - base.duration)}</em>}</span></h3>
       <p className="label">What this cut bets on</p>
       <p className="bet">{p.bet}</p>
       <ul>{view.parts.map((x, i) => <li key={i}><span>{x.slot}</span>{x.text}{x.isNew && <em>new</em>}</li>)}</ul>
-      {cut ? <button className="btn wide" onClick={() => room.playCut(cut)}><Icon name="check" size={14} />On the shelf, play it</button> : <button className="btn wide" onClick={() => room.accept(p)} data-testid="create">Create Alternate Cut</button>}
+      {done ? <button className="btn wide" onClick={() => cut && room.playCut(cut)}><Icon name="check" size={14} />On the shelf, play it</button> : <button className="btn wide" onClick={() => room.accept(p)} data-testid="create">Create Alternate Cut</button>}
     </article>
   );
-}
+});
 function AiSettings({ close }: { close: () => void }) {
-  const s = useRoom(), [v, setV] = useState<AiConfig>(s.ai ?? { provider: "anthropic", accounts: {}, remember: false }), mine = v.accounts[v.provider] ?? { key: "" }, name = v.provider === "anthropic" ? "Anthropic" : "OpenAI";
+  const s = useRoom("ai"), [v, setV] = useState<AiConfig>(s.ai ?? { provider: "anthropic", accounts: {}, remember: false }), mine = v.accounts[v.provider] ?? { key: "" }, name = v.provider === "anthropic" ? "Anthropic" : "OpenAI";
   const edit = (patch: Partial<AiAccount>) => setV({ ...v, accounts: { ...v.accounts, [v.provider]: { ...mine, ...patch } } });
   const done = () => {
     const accounts = Object.fromEntries(Object.entries(v.accounts).filter(([, a]) => a?.key.trim()).map(([p, a]) => [p, { key: a!.key.trim(), base: a!.base?.trim() || undefined, model: a!.model?.trim() || undefined }])) as AiConfig["accounts"];
@@ -173,7 +173,7 @@ function AiSettings({ close }: { close: () => void }) {
 
 // ---- comments ----
 function Comments() {
-  const s = useRoom(), all = commentsOf(s.g), open = all.filter((c) => !c.resolved), done = all.filter((c) => c.resolved), root = useRef<HTMLDivElement>(null);
+  const s = useRoom("g", "focusComment"), all = commentsOf(s.g), open = all.filter((c) => !c.resolved), done = all.filter((c) => c.resolved), root = useRef<HTMLDivElement>(null);
   useEffect(() => { root.current?.querySelector(".thread.open")?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [s.focusComment]);
   return (
     <div className="comments" ref={root}>
@@ -183,8 +183,8 @@ function Comments() {
     </div>
   );
 }
-function Thread({ c, n }: { c: Comment; n: number }) {
-  const s = useRoom(), at = placeOf(s.plan, c), home = s.cuts.find((x) => x.id === c.cut);
+const Thread = memo(function Thread({ c, n }: { c: Comment; n: number }) {
+  const s = useRoom("plan", "cuts", "focusComment"), at = placeOf(s.plan, c), home = s.cuts.find((x) => x.id === c.cut);
   return (
     <article className={`thread${s.focusComment === c.id ? " open" : ""}${c.resolved ? " resolved" : ""}`} data-testid="thread">
       <button className="thread-main" onClick={() => room.jumpToComment(c)}>
@@ -196,4 +196,4 @@ function Thread({ c, n }: { c: Comment; n: number }) {
       {c.resolved && <div className="card-row"><button className="link" onClick={() => room.resolveComment(c.id, false)}>Reopen</button></div>}
     </article>
   );
-}
+});

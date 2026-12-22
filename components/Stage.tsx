@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { clock, signed } from "@/lib/cut/align.ts";
 import { gap } from "@/lib/cut/transcript.ts";
 import type { Comment, NamedCut } from "@/lib/cut/types.ts";
@@ -8,11 +8,11 @@ import { DiffLines } from "./CutCard.tsx";
 import { CutMap } from "./CutMap.tsx";
 import { Digit } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
-import { useTick } from "./useTick.ts";
+import { CREEP, useTick } from "./useTick.ts";
 import { Viewport } from "./Viewport.tsx";
 
-export function Stage() {
-  const s = useRoom(), box = useRef<HTMLDivElement>(null), landscape = s.g.film.width / s.g.film.height;
+export const Stage = memo(function Stage() {
+  const s = useRoom("g", "commenting", "audible", "draft", "hud"), box = useRef<HTMLDivElement>(null), landscape = s.g.film.width / s.g.film.height;
   useEffect(() => {
     room.director!.transport.loop = true;
     room.director!.setPlans([room.state.plan], room.director!.transport.now());
@@ -43,11 +43,11 @@ export function Stage() {
       <CutMap />
     </section>
   );
-}
+});
 
-function Scrub() {
-  const { plan } = useRoom(), bar = useRef<HTMLDivElement>(null), fill = useRef<HTMLDivElement>(null);
-  useTick((t) => { if (fill.current) fill.current.style.transform = `scaleX(${Math.min(1, t / plan.duration)})`; });
+const Scrub = memo(function Scrub() {
+  const { plan } = useRoom("plan"), bar = useRef<HTMLDivElement>(null), fill = useRef<HTMLDivElement>(null);
+  useTick((t, playing) => { if (fill.current) fill.current.style.transform = `scaleX(${Math.min(1, t / plan.duration)})`; return playing && innerWidth / plan.duration > CREEP; });
   const to = (e: PointerEvent) => { const r = bar.current!.getBoundingClientRect(); room.seek(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * plan.duration); };
   return (
     <div ref={bar} className="scrub" role="slider" aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(plan.duration)} aria-valuenow={0} tabIndex={-1}
@@ -55,26 +55,29 @@ function Scrub() {
       <div className="scrub-track"><div className="scrub-fill" ref={fill} /></div>
     </div>
   );
-}
+});
 
 /** The sentence being said, and nothing else. Words light up as they are spoken. */
-function Caption() {
-  const { plan, cut } = useRoom(), [at, setAt] = useState(0), row = useRef<HTMLParagraphElement>(null), line = plan.lines[Math.min(at, plan.lines.length - 1)];
+const Caption = memo(function Caption() {
+  const { plan, cut } = useRoom("plan", "cut"), [at, setAt] = useState(0), row = useRef<HTMLParagraphElement>(null), lit = useRef<{ box: Element | null; said: number }>({ box: null, said: -1 }), line = plan.lines[Math.min(at, plan.lines.length - 1)];
   useTick((t) => {
     const i = Math.max(0, plan.lines.findLastIndex((l) => l.start <= t + 0.03));
     if (i !== at) setAt(i);
-    row.current?.querySelectorAll<HTMLElement>("span").forEach((el, k) => { const said = String((line?.words[k]?.start ?? 0) <= t + 0.03); if (el.dataset.said !== said) el.dataset.said = said; });
+    const box = row.current, said = line?.words.filter((w) => w.start <= t + 0.03).length ?? 0;
+    if (!box || (lit.current.box === box && lit.current.said === said)) return;
+    lit.current = { box, said };
+    [...box.children].forEach((el, k) => { (el as HTMLElement).dataset.said = String(k < said || !line?.words.length); });
   });
   return (
     <p className="caption" ref={row} key={line ? `${cut?.id}/${line.id}` : ""} data-testid="caption">
       {line && (line.words.length ? line.words.map((w, i) => [<span key={i}>{w.text}</span>, gap(w.text, line.words[i + 1]?.text)]) : <span>{line.text}</span>)}
     </p>
   );
-}
+});
 
 /** Play and time, the cuts in the middle, sound and comments. */
-function Controls() {
-  const s = useRoom(), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null), silent = s.muted || !s.audible;
+const Controls = memo(function Controls() {
+  const s = useRoom("playing", "plan", "cuts", "cut", "muted", "audible", "commenting"), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null), silent = s.muted || !s.audible;
   useTick((t) => { const v = clock(t); if (time.current && time.current.textContent !== v) time.current.textContent = v; });
   useEffect(() => {
     const show = () => shelf.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -98,10 +101,10 @@ function Controls() {
       </div>
     </div>
   );
-}
+});
 
-function Pill({ cut, n }: { cut: NamedCut; n: number }) {
-  const s = useRoom(), plan = s.plans.get(cut.id)!, on = s.cut?.id === cut.id;
+const Pill = memo(function Pill({ cut, n }: { cut: NamedCut; n: number }) {
+  const s = useRoom("g", "plans", "cuts", "cut", "plan"), plan = s.plans.get(cut.id)!, on = s.cut?.id === cut.id;
   const [at, setAt] = useState<{ left: number; bottom: number } | null>(null), timer = useRef<ReturnType<typeof setTimeout>>(undefined), [name, setName] = useState<string | null>(null);
   const show = (el: HTMLElement) => { clearTimeout(timer.current); const r = el.getBoundingClientRect(); timer.current = setTimeout(() => setAt({ left: Math.max(12, Math.min(r.left + r.width / 2 - 146, innerWidth - 304)), bottom: innerHeight - r.top + 14 }), 450); };
   const hide = () => { clearTimeout(timer.current); timer.current = setTimeout(() => { setAt(null); setName(null); }, 160); };
@@ -121,10 +124,10 @@ function Pill({ cut, n }: { cut: NamedCut; n: number }) {
       )}
     </span>
   );
-}
+});
 
-function Pins() {
-  const s = useRoom(), list = useMemo(() => openComments(s.g).map((c, i) => ({ c, n: i + 1, at: placeOf(s.plan, c) })), [s.g, s.plan]);
+const Pins = memo(function Pins() {
+  const s = useRoom("g", "plan", "focusComment"), list = useMemo(() => openComments(s.g).map((c, i) => ({ c, n: i + 1, at: placeOf(s.plan, c) })), [s.g, s.plan]);
   const els = useRef(new Map<string, HTMLElement>());
   useTick((t, playing) => {
     for (const { c, at } of list) {
@@ -135,7 +138,7 @@ function Pins() {
     }
   });
   return <>{list.map(({ c, n }) => <Pin key={c.id} c={c} n={n} open={s.focusComment === c.id} hold={(el) => { if (el) els.current.set(c.id, el); else els.current.delete(c.id); }} />)}</>;
-}
+});
 function Pin({ c, n, open, hold }: { c: Comment; n: number; open: boolean; hold: (el: HTMLElement | null) => void }) {
   return (
     <button ref={hold} className={`pin${open ? " open" : ""}${c.x > 0.6 ? " flip" : ""}`} style={{ left: `${c.x * 100}%`, top: `${c.y * 100}%` }} onClick={() => { room.set({ focusComment: c.id }); room.openTab("comments"); }} aria-label={`Comment ${n}: ${c.text}`}>
@@ -145,7 +148,7 @@ function Pin({ c, n, open, hold }: { c: Comment; n: number; open: boolean; hold:
 }
 
 function DraftBox() {
-  const { draft: d } = useRoom(), [text, setText] = useState("");
+  const { draft: d } = useRoom("draft"), [text, setText] = useState("");
   if (!d) return null;
   return (
     <form className={`draft${d.x > 0.62 ? " flip" : ""}${d.y > 0.6 ? " rise" : ""}`} style={{ left: `${d.x * 100}%`, top: `${d.y * 100}%` }} onSubmit={(e) => { e.preventDefault(); room.saveDraft(text); }}>

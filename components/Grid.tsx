@@ -1,6 +1,6 @@
 "use client";
 /** Three films at once on one clock. Point at one to hear it, take a part from each, play what that makes. */
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { clock, signed } from "@/lib/cut/align.ts";
 import { KEY, optionLabel, optionsOf, slotsOf, verdictOf } from "@/lib/cut/meta.ts";
 import { resolve, slicePlan } from "@/lib/cut/resolve.ts";
@@ -8,13 +8,13 @@ import type { Plan, Switches } from "@/lib/cut/types.ts";
 import { room, useRoom } from "@/lib/store.ts";
 import { Digit } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
-import { useTick } from "./useTick.ts";
+import { CREEP, useTick } from "./useTick.ts";
 import { Viewport } from "./Viewport.tsx";
 
 interface Cell { id: string; name: string; note: string; plan: Plan; switches: Switches }
 
-export function Grid() {
-  const s = useRoom(), { g } = s, slots = slotsOf(g);
+export const Grid = memo(function Grid() {
+  const s = useRoom("g", "cuts", "plans", "live", "cut", "plan", "muted", "audible", "playing", "thumbs"), { g } = s, slots = slotsOf(g);
   const [view, setView] = useState<string>("cuts"), [chosen, setChosen] = useState<Record<string, string[]>>({}), [solo, setSolo] = useState(0), [picks, setPicks] = useState<Switches>(s.live);
 
   const pool = useMemo((): Cell[] => {
@@ -43,10 +43,12 @@ export function Grid() {
 
   const longest = Math.max(...cells.map((c) => c.plan.duration)), made = useMemo(() => resolve(g, picks), [g, picks]), twin = s.cuts.find((c) => Object.keys(picks).every((k) => c.switches[k] === picks[k]));
   const time = useRef<HTMLSpanElement>(null), fill = useRef<HTMLDivElement>(null), bar = useRef<HTMLDivElement>(null), heads = useRef<(HTMLElement | null)[]>([]);
-  useTick((t) => {
-    if (time.current) time.current.textContent = clock(t);
+  useTick((t, playing) => {
+    const now = clock(t);
+    if (time.current && time.current.textContent !== now) time.current.textContent = now;
     if (fill.current) fill.current.style.transform = `scaleX(${Math.min(1, t / longest)})`;
     cells.forEach((c, i) => { const el = heads.current[i]; if (el) { el.style.transform = `scaleX(${Math.min(1, t / c.plan.duration)})`; const over = String(t > c.plan.duration + 0.02), box = el.closest<HTMLElement>(".cell"); if (box && box.dataset.over !== over) box.dataset.over = over; } });
+    return playing && innerWidth / longest > CREEP;
   });
   const to = (e: PointerEvent) => { const r = bar.current!.getBoundingClientRect(); room.seek(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * longest); };
   const swap = (i: number, id: string) => { const now = cells.map((c) => c.id), j = now.indexOf(id); if (j >= 0) now[j] = now[i]; now[i] = id; setChosen({ ...chosen, [view]: now }); };
@@ -86,8 +88,8 @@ export function Grid() {
         <ol className="tiles">{slots.map((x) => { const n = from(x.switch, picks[x.switch]), still = s.thumbs.get(`${x.switch}/${picks[x.switch]}`); return (
           <li key={x.switch}><button aria-pressed={view === x.switch} title={view === x.switch ? "Back to whole cuts" : `Compare every ${x.label}`} onClick={() => setView(view === x.switch ? "cuts" : x.switch)} data-testid={`slot-${x.switch}`}>{still ? <img src={still} alt="" /> : <i />}<span><Digit n={n} pitch={2.5} />{x.label}</span></button></li>); })}</ol>
         <span className="time" data-testid="assembled" title={twin ? `This is ${twin.name}` : `${signed(made.duration - s.plans.get(s.cuts[0].id)!.duration)} against ${s.cuts[0].name}`}>{clock(made.duration)}</span>
-        <button className="btn solid" onClick={() => { room.setMode("stage"); room.keepMix(picks); }} title={twin ? `Play ${twin.name}` : "Save this mix as a new cut"} data-testid="assemble">{twin ? "Play" : "Assemble"}</button>
+        <button className="btn solid" onClick={() => room.assemble(picks)} title={twin ? `Play ${twin.name}` : "Save this mix as a new cut"} data-testid="assemble">{twin ? "Play" : "Assemble"}</button>
       </div>
     </section>
   );
-}
+});
