@@ -40,7 +40,7 @@ function Menu({ label, button, children, testid, wide }: { label: string; button
 }
 
 function Export() {
-  const s = useRoom("cut", "plan", "sample", "job", "ffmpeg"), ready = !!room.prerendered, busy = !!s.job && !s.job.done;
+  const s = useRoom("cut", "plan", "sample", "job", "ffmpeg", "busy"), ready = !!room.prerendered, busy = s.busy || (!!s.job && !s.job.done);
   return (
     <Menu label="Export" button="Export" testid="export" wide>{(close) => {
       const item = (id: string, name: string, note: string, fn: () => unknown) => <button role="menuitem" disabled={busy} onClick={() => { close(); void fn(); }} data-testid={id}>{name}<small>{note}</small></button>;
@@ -57,7 +57,7 @@ function Export() {
 }
 
 function More() {
-  const s = useRoom("saved", "fileName", "sample"), video = useRef<HTMLInputElement>(null), cut = useRef<HTMLInputElement>(null), kept = { clean: "Nothing changed yet", saving: "Saving", saved: "Saved in this browser", failed: "Not saved. Export the .cut to keep it" }[s.saved];
+  const s = useRoom("saved", "fileName", "sample", "busy"), video = useRef<HTMLInputElement>(null), cut = useRef<HTMLInputElement>(null), kept = { clean: "Nothing changed yet", saving: "Saving", saved: "Saved in this browser", failed: "Not saved. Export the .cut to keep it" }[s.saved];
   const take = (e: React.ChangeEvent<HTMLInputElement>) => { const files = [...(e.target.files ?? [])]; e.target.value = ""; void room.open(files); };
   return (
     <>
@@ -69,7 +69,7 @@ function More() {
         <button role="menuitem" onClick={() => { close(); room.set({ inspector: true }); }} data-testid="inspect">Inspect .cut</button>
         <button role="menuitem" onClick={() => { close(); cut.current?.click(); }}>Open .cut</button>
         <button role="menuitem" onClick={() => { close(); video.current?.click(); }}>Upload video<small>Stays on this machine</small></button>
-        <button role="menuitem" disabled={s.sample && s.saved === "clean"} onClick={() => { close(); void room.reset(); }} data-testid="reset">Reset</button>
+        <button role="menuitem" disabled={s.busy || (s.sample && s.saved === "clean")} onClick={() => { close(); void room.reset(); }} data-testid="reset">Reset</button>
       </>}</Menu>
     </>
   );

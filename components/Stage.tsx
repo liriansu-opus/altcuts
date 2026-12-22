@@ -1,5 +1,6 @@
 "use client";
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { afterPaint } from "@/lib/after-paint.ts";
 import { clock, signed } from "@/lib/cut/align.ts";
 import { gap } from "@/lib/cut/transcript.ts";
 import type { Comment, NamedCut } from "@/lib/cut/types.ts";
@@ -81,9 +82,11 @@ const Controls = memo(function Controls() {
   useTick((t) => { const v = clock(t); if (time.current && time.current.textContent !== v) time.current.textContent = v; });
   useEffect(() => {
     const show = () => shelf.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-    show();
+    // Where the pills are is known once they are drawn. Asking before that has the browser lay out the page in the middle of the press.
+    let here = true;
+    afterPaint(() => { if (here) show(); });
     addEventListener("resize", show);
-    return () => removeEventListener("resize", show);
+    return () => { here = false; removeEventListener("resize", show); };
   }, [s.cut?.id, s.cuts.length]);
   return (
     <div className="controls">

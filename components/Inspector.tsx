@@ -14,9 +14,16 @@ const LAYERS: [string, string, string[]][] = [
   ["Memory", "Revisions, comments and verdicts", ["revisions"]],
 ];
 const GLYPH: Record<string, string> = { sequence: "→", stack: "≡", switch: "⑂", media: "▪", code: "‹›" };
+/** These signs are in none of the app's own fonts, and finding one that has them takes the browser longer than a frame. Asked once ahead of time, it knows. */
+export function findGlyphs() {
+  const g = document.createElement("canvas").getContext("2d");
+  if (!g) return;
+  g.font = `13px ${getComputedStyle(document.documentElement).getPropertyValue("--mono")}`;
+  g.measureText(Object.values(GLYPH).join(""));
+}
 
 export const Inspector = memo(function Inspector() {
-  const s = useRoom("g", "fileName", "live", "cut", "saved"), [view, setView] = useState<"tree" | "log">("tree"), counts = useMemo(() => new Map(room.doc.counts().map((c) => [c.table, c.rows])), [s.g]);
+  const s = useRoom("g", "fileName", "version"), [view, setView] = useState<"tree" | "log">("tree"), counts = useMemo(() => new Map(room.file.counts().map((c) => [c.table, c.rows])), [s.g]);
   useEffect(() => { const esc = (e: KeyboardEvent) => { if (e.key === "Escape") room.set({ inspector: false }); }; addEventListener("keydown", esc); return () => removeEventListener("keydown", esc); }, []);
   const ms = room.director!.lastSwitch.ms;
   return (
@@ -25,7 +32,7 @@ export const Inspector = memo(function Inspector() {
       <ol className="layers">{LAYERS.map(([name, what, tables]) => (
         <li key={name}><div><b>{name}</b><p>{what}</p></div><div className="tables">{tables.map((t) => <span key={t}><code>{t}</code><b className="num">{counts.get(t as "film")}</b></span>)}</div></li>
       ))}</ol>
-      <div className="seg small" role="tablist"><button role="tab" aria-selected={view === "tree"} onClick={() => setView("tree")}>Film tree</button><button role="tab" aria-selected={view === "log"} onClick={() => setView("log")}>JSON Patch log<span className="num">{room.doc.log.length}</span></button></div>
+      <div className="seg small" role="tablist"><button role="tab" aria-selected={view === "tree"} onClick={() => setView("tree")}>Film tree</button><button role="tab" aria-selected={view === "log"} onClick={() => setView("log")}>JSON Patch log<span className="num">{room.file.log.length}</span></button></div>
       <div className="inspector-body">{view === "tree" ? <div className="tree"><Branch id={s.g.film.rootId} depth={0} on /></div> : <Log />}</div>
       <footer><button className="btn solid wide" onClick={() => void room.downloadCut()}><Icon name="down" size={14} />Download .cut</button><p>{ms > 0 ? `Last hot switch reached the screen in ${Math.round(ms)} ms. ` : ""}Open the file with <code>sqlite3</code>.</p></footer>
     </aside>
@@ -45,9 +52,9 @@ const Branch = memo(function Branch({ id, depth, on }: { id: string; depth: numb
 });
 const what = (n: CutNode) => (n.asset ? `${n.asset} ${n.in ? `${n.in[0]}/${n.in[1]}` : ""}${n.out ? ` to ${n.out[0]}/${n.out[1]}` : ""}` : String(n.meta[KEY.label] ?? n.id));
 function Log() {
-  useRoom("g", "live", "cut", "saved");
-  if (!room.doc.log.length) return <p className="note-box">Nothing has changed since this file was opened. Switch a cut and watch.</p>;
-  return <div className="log">{room.doc.log.map((e) => (
+  useRoom("version");
+  if (!room.file.log.length) return <p className="note-box">Nothing has changed since this file was opened. Switch a cut and watch.</p>;
+  return <div className="log">{room.file.log.map((e) => (
     <details key={e.id}><summary><span>{e.label}</span><small className="num">{e.patch.length} {e.patch.length === 1 ? "change" : "changes"}</small></summary><pre>{JSON.stringify(e.patch, null, 2)}</pre></details>
   ))}</div>;
 }

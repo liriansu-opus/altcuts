@@ -6,20 +6,11 @@
  * ever show black.
  */
 import type { MediaLibrary } from "./media.ts";
+import { Spent } from "./spent.ts";
 
 interface Lane { el: HTMLVideoElement; asset: string | null; target: number; askedAt: number; painted: boolean; seeking: boolean }
 
-/**
- * Videos that left the page. Letting go of a decoder can hold up a frame, and the grid has six of them, so they
- * go one at a time, once the next view is on screen.
- */
-const spent: HTMLVideoElement[] = [];
-let freeing: ReturnType<typeof setTimeout> | undefined;
-function release(el: HTMLVideoElement) {
-  spent.push(el);
-  const next = () => { const v = spent.shift(); v?.removeAttribute("src"); v?.load(); freeing = spent.length ? setTimeout(next, 30) : undefined; };
-  freeing ??= setTimeout(next, 120);
-}
+const spent = new Spent<HTMLVideoElement>((el) => { el.removeAttribute("src"); el.load(); });
 
 export class Deck {
   private lanes: [Lane, Lane];
@@ -39,12 +30,12 @@ export class Deck {
     const make = (): Lane => {
       const el = document.createElement("video");
       el.muted = true; el.playsInline = true; el.preload = "auto"; el.disablePictureInPicture = true; el.tabIndex = -1;
-      el.setAttribute("aria-hidden", "true");
+      el.setAttribute("aria-hidden", "true"); el.style.visibility = "hidden";
       host.append(el);
       const lane: Lane = { el, asset: null, target: -1, askedAt: 0, painted: false, seeking: false };
       el.addEventListener("seeking", () => { lane.seeking = true; });
       el.addEventListener("seeked", () => { lane.seeking = false; this.confirm(lane); });
-      el.addEventListener("loadeddata", () => this.confirm(lane));
+      el.addEventListener("loadeddata", () => { el.style.visibility = ""; this.confirm(lane); });
       return lane;
     };
     this.lanes = [make(), make()];
@@ -68,7 +59,9 @@ export class Deck {
     const clip = this.media.get(asset);
     if (!clip) return false;
     lane.target = time; lane.askedAt = performance.now(); lane.painted = false;
-    if (lane.asset !== asset) { lane.asset = asset; lane.el.src = clip.url; }
+    // A video without a picture yet stays out of the page. The browser would hold back everything else on the page,
+    // for up to four frames, to show it all together.
+    if (lane.asset !== asset) { lane.asset = asset; lane.el.style.visibility = "hidden"; lane.el.src = clip.url; }
     lane.el.playbackRate = 1;
     lane.el.currentTime = time;
     return true;
@@ -128,5 +121,5 @@ export class Deck {
   /** True when `asset` is what the viewer sees, close to `time`. */
   showing(asset: string, time: number) { const f = this.lanes[this.front]; return this.ready(f, asset) && Math.abs(f.el.currentTime - time) < 0.25; }
   state() { const f = this.lanes[this.front]; return { asset: f.asset, time: f.el.currentTime, readyState: f.el.readyState, standby: this.lanes[1 - this.front].asset, standbyReady: this.lanes[1 - this.front].el.readyState }; }
-  dispose() { for (const { el } of this.lanes) { el.pause(); el.remove(); release(el); } }
+  dispose() { for (const { el } of this.lanes) { el.pause(); el.remove(); spent.add(el); } }
 }

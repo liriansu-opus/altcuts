@@ -14,7 +14,7 @@ test("the graph is read once, and again after every kind of change", () => {
   assert.equal(doc.graph(), first);
   let last = first;
   const changes: [string, () => unknown][] = [
-    ["switch", () => doc.setSwitches(cuts[1].switches, cuts[1].id)], ["verdict", () => doc.setVerdict(slot, key, "FIRE")],
+    ["switch", () => doc.setSwitches(cuts[1].switches, cuts[1])], ["verdict", () => doc.setVerdict(slot, key, "FIRE")],
     ["comment", () => doc.addComment({ text: "Here", at: 1, switches: cuts[0].switches, x: 0.5, y: 0.5 })], ["name", () => doc.renameCut(cuts[0].id, "Mine")],
   ];
   for (const [what, change] of changes) { change(); const now = doc.graph(); assert.notEqual(now, last, what); assert.equal(doc.graph(), now, what); last = now; }
@@ -46,7 +46,7 @@ test("later: work waits, keeps its order, and is done at once for whoever needs 
 
 test("hammering 1 2 3 leaves the file on the last cut, with every switch in the log", () => {
   const doc = open(), cuts = cutsOf(doc.graph()), waiting: (() => void)[] = [], later = new Later((fn) => { waiting.push(fn); });
-  for (let i = 0; i < 30; i++) later.add(() => doc.setSwitches(cuts[i % 3].switches, cuts[i % 3].id));
+  for (let i = 0; i < 30; i++) later.add(() => doc.setSwitches(cuts[i % 3].switches, cuts[i % 3]));
   assert.equal(doc.log.length, 0);
   later.settle();
   const g = CutDoc.open(SQL, doc.export()).graph();

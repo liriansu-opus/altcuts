@@ -136,15 +136,17 @@ function Proposals() {
   );
 }
 const ProposalCard = memo(function ProposalCard({ p }: { p: Proposal }) {
-  const s = useRoom("g", "applied", "cuts", "plans"), built = s.applied[p.id], cut = s.cuts.find((c) => c.id === built), done = cut || built === "", base = s.plans.get(p.base), view = useMemo(() => { try { return previewProposal(s.g, p); } catch { return null; } }, [s.g, p]);
+  const s = useRoom("g", "applied", "cuts", "plans"), built = s.applied[p.id], cut = s.cuts.find((c) => c.id === built), making = built === "", base = s.plans.get(p.base), view = useMemo(() => { try { return previewProposal(s.g, p); } catch { return null; } }, [s.g, p]);
   if (!view) return null;
   return (
-    <article className={`proposal${done ? " done" : ""}`} data-testid="proposal">
+    <article className={`proposal${cut ? " done" : ""}`} aria-busy={making} data-testid="proposal">
       <h3>{p.title}<span className="num">{clock(view.duration)}{base && <em>{signed(view.duration - base.duration)}</em>}</span></h3>
       <p className="label">What this cut bets on</p>
       <p className="bet">{p.bet}</p>
       <ul>{view.parts.map((x, i) => <li key={i}><span>{x.slot}</span>{x.text}{x.isNew && <em>new</em>}</li>)}</ul>
-      {done ? <button className="btn wide" onClick={() => cut && room.playCut(cut)}><Icon name="check" size={14} />On the shelf, play it</button> : <button className="btn wide" onClick={() => room.accept(p)} data-testid="create">Create Alternate Cut</button>}
+      {cut ? <button className="btn wide" onClick={() => room.playCut(cut)}><Icon name="check" size={14} />On the shelf, play it</button>
+        : making ? <button className="btn wide" disabled data-testid="creating">Creating</button>
+        : <button className="btn wide" onClick={() => room.accept(p)} data-testid="create">Create Alternate Cut</button>}
     </article>
   );
 });

@@ -11,12 +11,13 @@ import { signed } from "@/lib/cut/align.ts";
 import { KEY, commentsOf, optionsOf, slotsOf, verdictOf } from "@/lib/cut/meta.ts";
 import { resolve } from "@/lib/cut/resolve.ts";
 import type { Graph, NamedCut, Plan, Switches, Verdict } from "@/lib/cut/types.ts";
+import { glide } from "@/lib/player/beat.ts";
 import { PEAK_RATE } from "@/lib/player/media.ts";
 import { labelOf, placeOf, possible, room, useRoom } from "@/lib/store.ts";
 import { DiffLines } from "./CutCard.tsx";
 import { dot, glyphs } from "./Dots.tsx";
 import { Icon } from "./icons.tsx";
-import { CREEP, useTick } from "./useTick.ts";
+import { CREEP, STEPS, useTick } from "./useTick.ts";
 
 interface Bar { sw: string; key: string; label: string; note: string; x: number; y: number; w: number; h: number; tw: number; d: number; wave: string; verdict: Verdict | null; reason: string; active: boolean; origin: string }
 interface Col { sw: string; label: string; x0: number; x1: number; bars: Bar[]; scrolls: boolean; more: number; moreY: number; killed: { key: string; label: string; reason?: string }[] }
@@ -24,17 +25,22 @@ interface Col { sw: string; label: string; x0: number; x1: number; bars: Bar[]; 
 const TOP = 24, FOOT = 4, LEFT = 66, RIGHT = 46, GAP = 46, LANE = 42, ROW = 25, OPEN_ROW = 34, NARROWEST = 84, DOT = 4, AXIS = 22;
 const isNew = (origin: string) => origin === "ai" || origin === "local-composer";
 
-function useOptions(g: Graph) {
-  return useMemo(() => new Map(slotsOf(g).flatMap((s) => optionsOf(g, s.switch).map((o) => {
+type Sizes = Map<string, { d: number; segs: { at: number; len: number; asset: string | null; in: number }[] }>;
+/** How long every option is, and what sounds in it. Worked out once per film, so coming back to the stage costs nothing. */
+const measured = new WeakMap<Graph, Sizes>();
+function optionSizes(g: Graph): Sizes {
+  let sizes = measured.get(g);
+  if (!sizes) measured.set(g, (sizes = new Map(slotsOf(g).flatMap((s) => optionsOf(g, s.switch).map((o) => {
     const p = resolve(g, { [s.switch]: o.optionKey! }), w = p.switches.find((x) => x.id === s.switch);
     const segs = w ? p.segments.filter((x) => x.start >= w.start - 1e-6 && x.end <= w.end + 1e-6).map((x) => ({ at: x.start - w.start, len: x.end - x.start, asset: x.sound?.asset ?? null, in: x.sound?.in ?? 0 })) : [];
     return [`${s.switch}/${o.optionKey}`, { d: w ? w.end - w.start : 0, segs }] as const;
-  }))), [g]);
+  })))));
+  return sizes;
 }
 
 /** Switching a cut moves no option, so the dots of all of them are kept from one switch to the next. */
-const waves = new WeakMap<ReturnType<typeof useOptions>, Map<string, string>>();
-function waveOf(sizes: ReturnType<typeof useOptions>, id: `${string}/${string}`, pps: number, x: number, h: number, arrived: number) {
+const waves = new WeakMap<Sizes, Map<string, string>>();
+function waveOf(sizes: Sizes, id: `${string}/${string}`, pps: number, x: number, h: number, arrived: number) {
   const known = waves.get(sizes) ?? waves.set(sizes, new Map()).get(sizes)!, key = [id, pps, x, h, arrived].join();
   let d = known.get(key);
   if (d === undefined) {
@@ -60,7 +66,7 @@ function wave(segs: { at: number; len: number; asset: string | null; in: number 
   return d;
 }
 
-function layout(g: Graph, live: Switches, cuts: NamedCut[], sizes: ReturnType<typeof useOptions>, W: number, H: number, open: boolean, zoom: number, arrived: number) {
+function layout(g: Graph, live: Switches, cuts: NamedCut[], sizes: Sizes, W: number, H: number, open: boolean, zoom: number, arrived: number) {
   const slots = slotsOf(g), size = (sw: string, key: string) => sizes.get(`${sw}/${key}`)!, space = H - TOP - FOOT, cap = Math.max(3, Math.floor(space / ROW)), lanes = cuts.slice(0, 3);
   const alive = slots.map((s) => optionsOf(g, s.switch).filter((o) => verdictOf(o.meta)?.tag !== "KILL" || live[s.switch] === o.optionKey));
   // Folded, a slot keeps what plays now, then what someone marked, then the oldest.
@@ -95,6 +101,18 @@ function layout(g: Graph, live: Switches, cuts: NamedCut[], sizes: ReturnType<ty
   });
   return { cols, mid, width: full, height, folds: alive.some((l) => l.length > cap), most: Math.max(0, ...alive.map((l) => l.length)) };
 }
+type Laid = ReturnType<typeof layout>;
+/** Nothing is laid out before the size of the map is known. That is one frame after the stage is on screen. */
+const NOTHING: Laid = { cols: [], mid: 0, width: 0, height: 0, folds: false, most: 0 };
+/** The last few maps that were laid out. Keys 1, 2 and 3 go round in circles, and so do the stage and the grid. */
+let laid: { g: Graph; cuts: NamedCut[]; key: string; map: Laid }[] = [];
+function layoutOf(g: Graph, live: Switches, cuts: NamedCut[], ...size: [W: number, H: number, open: boolean, zoom: number, arrived: number]): Laid {
+  const key = JSON.stringify([Object.entries(live).sort(([a], [b]) => (a < b ? -1 : 1)), size]), hit = laid.find((x) => x.g === g && x.cuts === cuts && x.key === key);
+  if (hit) return hit.map;
+  const map = layout(g, live, cuts, optionSizes(g), ...size);
+  laid = [{ g, cuts, key, map }, ...laid.filter((x) => x.g === g && x.cuts === cuts)].slice(0, 6);
+  return map;
+}
 /** Only the column that is too long scrolls. The other columns stay where they can be seen. */
 const follow = (cols: Col[], down: number) => (down ? cols.map((c) => (c.scrolls ? c : { ...c, moreY: c.moreY + down, bars: c.bars.map((b) => ({ ...b, y: b.y + down })) })) : cols);
 const curve = (x0: number, y0: number, x1: number, y1: number) => `M${x0} ${y0.toFixed(1)}C${(x0 + x1) / 2} ${y0.toFixed(1)} ${(x0 + x1) / 2} ${y1.toFixed(1)} ${x1} ${y1.toFixed(1)}`;
@@ -115,6 +133,17 @@ function wires(cols: Col[], mid: number, W: number, pick: (b: Bar) => boolean) {
   return d;
 }
 
+/** The lines between the options, and the sound of the live ones. Both follow from where the options are. */
+const drawn = new WeakMap<Col[], { all: string; live: string; passed: string[] }>();
+function linesOf(cols: Col[], mid: number, width: number) {
+  let d = drawn.get(cols);
+  if (!d) drawn.set(cols, (d = {
+    all: wires(cols, mid, width, () => true), live: wires(cols, mid, width, (b) => b.active),
+    passed: cols.flatMap((c) => c.bars.filter((b) => b.active).slice(-1)).map((b) => b.wave.replace(/ (-?[\d.]+)h0/g, (_, y: string) => ` ${(Number(y) + b.y).toFixed(1)}h0`)),
+  }));
+  return d;
+}
+
 export const CutMap = memo(function CutMap() {
   const s = useRoom("g", "live", "plan", "thumbs", "cuts", "cut", "arrived"), { g, live, plan, thumbs, cuts } = s, box = useRef<HTMLDivElement>(null), [size, setSize] = useState({ w: 0, h: 0 });
   useEffect(() => {
@@ -123,10 +152,10 @@ export const CutMap = memo(function CutMap() {
     return () => ro.disconnect();
   }, []);
   const [unfolded, setUnfolded] = useState(false), [zoom, setZoom] = useState(1), pane = useRef<HTMLDivElement>(null), [scroll, setScroll] = useState({ x: 0, y: 0 });
-  const sizes = useOptions(g), { cols: still, mid: middle, width, height, folds, most } = useMemo(() => layout(g, live, cuts, sizes, size.w < 620 ? 900 : size.w, Math.max(110, size.h - AXIS), unfolded, zoom, s.arrived), [g, live, cuts, sizes, size, unfolded, zoom, s.arrived]);
+  const { cols: still, mid: middle, width, height, folds, most } = useMemo(() => (size.w ? layoutOf(g, live, cuts, size.w < 620 ? 900 : size.w, Math.max(110, size.h - AXIS), unfolded, zoom, s.arrived) : NOTHING), [g, live, cuts, size, unfolded, zoom, s.arrived]);
   const open = unfolded && folds, tall = Math.max(110, size.h - AXIS), down = open ? scroll.y : 0, mid = middle + down, cols = useMemo(() => follow(still, down), [still, down]);
   const active = useMemo(() => new Map(cols.flatMap((c) => c.bars.filter((b) => b.active).map((b) => [c.sw, b] as const))), [cols]);
-  const passed = useMemo(() => [...active.values()].map((b) => b.wave.replace(/ (-?[\d.]+)h0/g, (_, y: string) => ` ${(Number(y) + b.y).toFixed(1)}h0`)), [active]);
+  const wired = linesOf(cols, mid, width);
   const marks = useMemo(() => {
     const at = (t: number) => { const w = plan.switches.find((x) => t >= x.start - 1e-6 && t < x.end), b = w && active.get(w.id); return w && b ? { x: b.x + ((t - w.start) / Math.max(0.01, w.end - w.start)) * b.w, b } : null; };
     return {
@@ -144,9 +173,9 @@ export const CutMap = memo(function CutMap() {
     if (!w || !b || !head.current || !bead.current) return;
     const el = pane.current!;
     const x = b.x + (Math.min(1, Math.max(0, (t - w.start) / Math.max(0.01, w.end - w.start)))) * b.w, y = b.y + b.h / 2, p = pos.current;
-    p.x += (x - p.x) * 0.38; p.y += (y - p.y) * 0.38;
-    if (Math.abs(x - p.x) < 0.05) p.x = x;
-    if (Math.abs(y - p.y) < 0.05) p.y = y;
+    // While the film plays, one step of the playhead is as good as there. It would never catch up otherwise, and never rest.
+    const speed = b.w / Math.max(0.01, w.end - w.start);
+    p.x = glide(p.x, x, playing ? Math.min(CREEP, speed) / STEPS : undefined); p.y = glide(p.y, y);
     head.current.style.transform = `translateX(${p.x.toFixed(2)}px)`;
     bead.current.style.transform = `translateY(${p.y.toFixed(2)}px)`;
     // A window as wide as the map slides over it, and the sheet inside slides back. Nothing is drawn again.
@@ -154,7 +183,7 @@ export const CutMap = memo(function CutMap() {
     if (past.current && sheet.current) { past.current.style.transform = `translateX(${seen.toFixed(2)}px)`; sheet.current.style.transform = `translateX(${(-seen).toFixed(2)}px)`; }
     // Zoomed in, the map turns the page when the playhead reaches the edge.
     if (playing && width > size.w && performance.now() - touched.current > 2500 && (p.x < el.scrollLeft + 8 || p.x > el.scrollLeft + size.w - 24)) { touched.current = performance.now() - 1500; el.scrollTo({ left: Math.max(0, p.x - 60), behavior: "smooth" }); }
-    return p.x !== x || p.y !== y || (playing && b.w / Math.max(0.01, w.end - w.start) > CREEP);
+    return p.x !== x || p.y !== y || (playing && speed > CREEP);
   });
   // Unfolded, bring the live branch into view when it changes.
   useEffect(() => {
@@ -177,7 +206,7 @@ export const CutMap = memo(function CutMap() {
       if (w) room.seek(w.start + Math.min(0.99, Math.max(0, k)) * (w.end - w.start));
     },
   };
-  const films = possible(g), wired = useMemo(() => ({ all: wires(cols, mid, width, () => true), live: wires(cols, mid, width, (b) => b.active) }), [cols, mid, width]);
+  const films = possible(g);
   // A lane carries its number where it starts, as long as its cut has an opening to itself.
   const keys = cuts.slice(0, 3).flatMap((c, i) => { const col = cols[0], b = col?.bars.find((x) => x.key === c.switches[col.sw]); return b && cuts.slice(0, 3).findIndex((x) => x.switches[col.sw] === b.key) === i ? [{ cut: c, n: i + 1, y: level(b) }] : []; });
 
@@ -209,7 +238,7 @@ export const CutMap = memo(function CutMap() {
             {marks.overlays.map((o) => <rect key={o.id} className="roll" x={o.x} y={o.y} width={o.w} height="1" />)}
             {marks.notes.map((n) => <circle key={n.id} className="note" cx={n.x} cy={n.y - 4} r="2.2" />)}
           </svg>
-          <div className="past" ref={past}><div ref={sheet}><svg width={width} height={height} aria-hidden="true">{passed.map((d, i) => <path key={i} className="dots" d={d} strokeWidth="1.9" />)}</svg></div></div>
+          <div className="past" ref={past}><div ref={sheet}><svg width={width} height={height} aria-hidden="true">{wired.passed.map((d, i) => <path key={i} className="dots" d={d} strokeWidth="1.9" />)}</svg></div></div>
           <div className="head" ref={head}><i style={{ top: TOP - 10 }} /><b ref={bead} /></div>
           </div>
         )}

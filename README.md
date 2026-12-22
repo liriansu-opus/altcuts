@@ -123,9 +123,20 @@ npm run perf:editor -- --url https://altcuts.example.com --runs 7 --budget 50 --
 npm run perf:editor -- --only "map|drawer" --runs 3
 ```
 
-The script serves the production build on a free port and opens it at 1440 × 900 in [ego lite](https://lite.ego.app), a browser that works in the background. It presses each control with real input, on the stage, in the drawer, the menus and the Audition Grid. Every press gets two numbers, both counted from the moment of the input: the browser's own Event Timing, and the second frame after a change a person could see. The worse one counts. The run passes, with exit code 0, when p95 and max stay within the budget for every control, keys pressed in a hurry end in the right place, and the page reports no error. No press is left out.
+The script serves the production build on a free port and opens it at 1440 × 900 in [ego lite](https://lite.ego.app), a browser that works in the background. It presses each control with real input, on the stage, in the drawer, the menus and the Audition Grid. Every press gets two numbers, both counted from the moment of the input: the browser's own Event Timing, and the second frame after a change a person could see. The worse one counts, and no press is left out.
 
-The last lines give the time an empty page takes to answer on that machine, since nothing can be faster than that. Other heavy work on the computer slows every number, so close it first. What the script does not cover is listed in the report under `unmeasured`. The one to know: while a film plays, the browser at times draws the whole page at the film's 30 frames a second, mostly in the grid and just after leaving it. A key pressed then took up to 72 ms. The script waits for full rate before each press.
+How soon a control answers and whether it then did what it said are two separate questions. The second has its own list of checks: the file that was saved and its first bytes, the cut that plays after Assemble, no file at all after Stop. The run passes, with exit code 0, when:
+
+- p95 and max stay within the budget for every control
+- keys pressed in a hurry end in the right place
+- every check holds
+- no page reported an error, including the pages the script has already left
+- no request for a paid model was made. The script starts its own server without keys and blocks those requests, so `--url` is safe with a site that has them
+- nothing the run created is left: its saved film, its keys, its browser space and its server
+
+The report also says what the numbers rest on: how many presses Event Timing reported and how many it missed, whether the page was visible, and how long presses were held back. The script waits for the browser to draw at full rate before each press, because while a film plays the browser at times draws the whole page at the film's 30 frames a second. The report has the same presses without that wait under `unscreened`; they are not judged. What the script does not cover is listed under `unmeasured`.
+
+The last lines give the time an empty page takes to answer on that machine, since nothing can be faster than that. Other heavy work on the computer slows every number, so close it first.
 
 | Path | Holds |
 | --- | --- |

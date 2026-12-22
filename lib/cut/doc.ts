@@ -205,15 +205,16 @@ export class CutDoc {
     return id;
   }
 
-  setSwitches(switches: Switches, cut: string | null) {
-    this.edit(cut ? `Switch to ${cutsOf(this.graph()).find((c) => c.id === cut)?.name ?? "cut"}` : "Mix a branch", () => {
+  /** The caller knows which cut it plays, so the film need not be read again just for its name. */
+  setSwitches(switches: Switches, cut: Pick<NamedCut, "id" | "name"> | null) {
+    this.edit(cut ? `Switch to ${cut.name}` : "Mix a branch", () => {
       for (const [sw, option] of Object.entries(switches)) {
         const now = this.rows("SELECT active_option FROM nodes WHERE id = ?", [sw])[0]?.active_option;
         if (now === undefined || now === option) continue;
         this.write("UPDATE nodes SET active_option = ? WHERE id = ? AND kind = 'switch'", [option, sw]);
         this.pending.push({ op: "replace", path: `/nodes/${sw}/active_option`, value: option });
       }
-      if ((json(this.rows("SELECT meta FROM film LIMIT 1")[0]?.meta)[KEY.active] ?? null) !== cut) this.setMeta("film", this.filmId(), { [KEY.active]: cut });
+      if ((json(this.rows("SELECT meta FROM film LIMIT 1")[0]?.meta)[KEY.active] ?? null) !== (cut?.id ?? null)) this.setMeta("film", this.filmId(), { [KEY.active]: cut?.id ?? null });
     });
   }
 

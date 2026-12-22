@@ -1,40 +1,23 @@
 "use client";
 import { useEffect, useState } from "react";
+import { pressKey } from "@/lib/keys.ts";
 import { room, useRoom } from "@/lib/store.ts";
 import { Wordmark } from "./Dots.tsx";
 import { Grid } from "./Grid.tsx";
 import { Icon } from "./icons.tsx";
-import { Inspector } from "./Inspector.tsx";
+import { Inspector, findGlyphs } from "./Inspector.tsx";
 import { Panel } from "./Panel.tsx";
 import { Stage } from "./Stage.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { Poster } from "./Viewport.tsx";
 
 export function App() {
-  const s = useRoom("status", "error", "mode", "saved", "started", "drawer", "inspector", "notice"), [drag, setDrag] = useState(false);
+  const s = useRoom("status", "error", "mode", "saved", "started", "drawer", "inspector", "notice", "busy"), [drag, setDrag] = useState(false);
   useEffect(() => { void room.boot(); }, []);
+  useEffect(() => { if (!s.started) return; const calm = setTimeout(findGlyphs, 1000); return () => clearTimeout(calm); }, [s.started]);
   useEffect(() => {
     const wake = () => void room.unlock();
-    const key = (e: KeyboardEvent) => {
-      const st = room.state, el = e.target as HTMLElement;
-      if (st.status !== "ready" || e.metaKey || e.ctrlKey || e.altKey || el.closest?.("input,textarea,select")) return;
-      const k = e.key.toLowerCase(), done = () => e.preventDefault();
-      if (k >= "1" && k <= "9") { const c = st.cuts[Number(k) - 1]; if (c) { done(); if (st.mode === "grid") room.setMode("stage"); room.playCut(c); } }
-      else if (k === " ") { done(); room.toggle(); }
-      else if (k === "s") { done(); room.setMode("stage"); }
-      else if (k === "g") { done(); room.setMode("grid"); }
-      else if (k === "t") { done(); room.openTab("transcript", true); }
-      else if (k === "p") { done(); room.openTab("proposals", true); }
-      else if (k === "c") { done(); if (st.commenting) { room.startComment(false); room.set({ drawer: false }); } else { room.openTab("comments"); room.startComment(true); } }
-      else if (k === "m") { done(); room.mute(!st.muted); }
-      else if (k === "escape") { if (st.commenting) room.startComment(false); else if (st.drawer && !st.inspector) room.set({ drawer: false }); else if (st.notice) room.set({ notice: null }); }
-      else if (k === "arrowleft" || k === "arrowright") {
-        done();
-        const t = room.director!.transport.now(), lines = st.plan.lines;
-        if (st.mode === "grid") room.seek(t + (k === "arrowleft" ? -2 : 2));
-        else room.seek(k === "arrowleft" ? (lines.findLast((l) => l.start < t - 0.6)?.start ?? 0) : (lines.find((l) => l.start > t + 0.05)?.start ?? t));
-      }
-    };
+    const key = (e: KeyboardEvent) => pressKey(room, e);
     addEventListener("pointerdown", wake); addEventListener("keydown", wake); addEventListener("keydown", key);
     return () => { removeEventListener("pointerdown", wake); removeEventListener("keydown", wake); removeEventListener("keydown", key); };
   }, []);
@@ -59,7 +42,7 @@ export function App() {
     </main>
   );
   return (
-    <main className={`app view-${s.mode}`} data-saved={s.saved} data-started={s.started} data-drawer={s.drawer && s.mode === "stage"}>
+    <main className={`app view-${s.mode}`} aria-busy={s.busy} data-saved={s.saved} data-started={s.started} data-drawer={s.drawer && s.mode === "stage"}>
       <TopBar />
       {s.mode === "stage" ? <><Stage /><Panel /></> : <Grid />}
       {s.inspector && <Inspector />}

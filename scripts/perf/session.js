@@ -1,23 +1,60 @@
 /** Runs inside `ego-browser nodejs`: one background task space, real mouse and key input, one page. */
 import { appendFileSync } from "node:fs";
 import { cpus } from "node:os";
-import { bursts, groups } from "./controls.js";
+import { bursts, groups, unscreened } from "./controls.js";
 import { probe } from "./probe.js";
+
+/** Requests that somebody pays for. */
+const MODEL = /\/api\/(propose|transcribe)\b|\/\/api\.(anthropic|openai)\.com\//;
+/** What the browser itself says went wrong, in one line. It hears about pages the script has already left. */
+function fault({ method, params: p }) {
+  if (method === "Runtime.exceptionThrown") return `page: ${(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text).split("\n")[0]}`;
+  if (method === "Runtime.consoleAPICalled" && /^(error|assert)$/.test(p.type)) return `console: ${p.args.map((a) => a.value ?? a.description ?? "").join(" ").slice(0, 300)}`;
+  if (method === "Log.entryAdded" && p.entry.level === "error") return `log: ${p.entry.text} ${p.entry.url ?? ""}`;
+  return null;
+}
 
 export async function session({ createTaskSpace, config }) {
   const { url, runs, only, space, results, footage, scratch, width, height } = config;
   const task = await createTaskSpace(space), page = task.page("p1");
   const tell = (row) => appendFileSync(results, `${JSON.stringify(row)}\n`);
+  let where = "start", whole = null;
+  /** Everything that went wrong since the last look, and every request for a model, from the page and from the browser. */
+  const listen = async () => {
+    const seen = await page.evaluate(() => window.__perf?.take() ?? null).catch((e) => ({ errors: [`the page did not answer: ${e.message}`], asked: [], reached: [] }));
+    for (const error of seen?.errors ?? []) tell({ kind: "error", where, error });
+    for (const what of seen?.asked ?? []) tell({ kind: "model", where, what, sent: false });
+    for (const what of seen?.reached ?? []) tell({ kind: "model", where, what, sent: true });
+    for (const e of await page.events()) {
+      const error = fault(e), req = e.method === "Network.requestWillBeSent" && e.params.request;
+      if (error) tell({ kind: "error", where, error });
+      if (req && MODEL.test(req.url)) tell({ kind: "model", where, what: `${req.method} ${req.url}`, sent: true });
+    }
+  };
+  /** The only way from one page to another. A page takes its list of errors with it, so it is read first. */
+  const visit = async (to) => { await listen(); await page.goto(to); };
+  /** Only what this run made: its own database and its own keys. Tells what is left, which has to be nothing. */
+  const erase = async () => {
+    await visit(new URL("/icon.svg", url).href);
+    return page.evaluate(() => window.__perf.wipe());
+  };
   try {
+    await page.cdp("egoAutomated.disable"); // or the browser keeps console messages to itself
+    await page.cdp("Runtime.enable");
+    await page.cdp("Log.enable");
+    // A second lock on the way to a paid model. The first is in the page, see `probe`.
+    await page.cdp("Network.enable");
+    await page.cdp("Network.setBlockedURLs", { urls: ["*/api/propose*", "*/api/transcribe*", "*://api.anthropic.com/*", "*://api.openai.com/*"] });
     await page.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
     await page.cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
     await page.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(${probe})(${JSON.stringify(scratch)})` });
     const evaluate = (fn, arg) => page.evaluate(`(${fn})(window.__perf, ${JSON.stringify(arg) ?? "undefined"})`);
     let waited = 0;
     const chosen = groups.filter((g) => !only || new RegExp(only, "i").test(g.name));
-    let film = "";
+    let film = "", expected = 0;
     const open = async () => {
-      await page.goto(url);
+      await visit(url);
+      expected = 0;
       await page.waitForFunction(() => document.querySelector(".app[data-started=true]"), undefined, { timeout: 30_000 });
       // Takes arrive while the film plays. Measure the room once everything is in it.
       await page.waitForFunction(() => performance.getEntriesByName("altcuts:all-takes").length > 0, undefined, { timeout: 60_000 });
@@ -28,8 +65,7 @@ export async function session({ createTaskSpace, config }) {
     };
     /** The same button on an empty page: what the machine and the browser cost with no app at all. */
     const bare = async (samples) => {
-      await page.goto(new URL("/icon.svg", url).href);
-      await page.goto(new URL("/perf-empty-page", url).href);
+      await visit("about:blank");
       await page.evaluate(() => { document.body.innerHTML = '<button id="perf-bare" style="position:fixed;inset:20px auto auto 20px;width:60px;height:60px">0</button>'; const b = document.getElementById("perf-bare"); b.onclick = () => { b.textContent = Number(b.textContent) + 1; }; });
       const list = [];
       for (let i = 0; i < samples; i++) {
@@ -65,8 +101,16 @@ export async function session({ createTaskSpace, config }) {
         waited += 1250; await page.waitForTimeout(1000);
       }
     };
-    /** The same idea before every press: not while the browser itself is drawing fewer than 55 frames a second. See `unmeasured` for what that leaves out. */
-    const steady = async () => { await page.waitForTimeout(30); while ((await evaluate((p) => p.pace())) > 18 && waited < 120_000) { waited += 500; await page.waitForTimeout(500); } };
+    /**
+     * The same idea before every press: not while the browser itself is drawing fewer than 55 frames a second.
+     * Every sample says how long it was held back, and `unscreened` presses without any of this.
+     */
+    const steady = async () => {
+      await page.waitForTimeout(30);
+      let pace = await evaluate((p) => p.pace()), heldMs = 0;
+      while (pace > 18 && waited < 120_000) { waited += 500; heldMs += 500; await page.waitForTimeout(500); pace = await evaluate((p) => p.pace()); }
+      return { frameBeforeMs: +pace.toFixed(1), heldMs };
+    };
     let count = 0;
     const aim = async (sel, at) => {
       let last;
@@ -76,9 +120,9 @@ export async function session({ createTaskSpace, config }) {
     const wait = (sel, there = true) => page.waitForFunction((a) => { const el = document.querySelector(a.sel); return a.there ? !!el : !el || el.inert; }, { sel, there }, { timeout: 5000 });
     const sample = async (group, name, input, signal, opts, act) => {
       const on = input === "key" ? "keydown" : input === "hover" ? "pointerover" : "pointerdown", { what, look, ok, arg, fresh } = signal;
-      let out;
+      let out, before = {};
       try {
-        await steady();
+        if (!opts.loose) before = await steady();
         const point = input === "click" ? await aim(opts.target, opts.at) : null;
         if (point) await page.mouse.move(point.x, point.y);
         const ready = await evaluate((p, a) => p.arm(a), { look, ok: String(ok), arg, fresh: !!fresh, on });
@@ -87,7 +131,7 @@ export async function session({ createTaskSpace, config }) {
         out = await evaluate((p) => p.collect());
         if (opts.settle) await page.waitForTimeout(opts.settle);
       } catch (e) { out = { error: String(e.message ?? e).split("\n")[0] }; }
-      tell({ kind: "sample", group, name, input, signal: what, ...out });
+      tell({ kind: opts.loose ? "loose" : "sample", group, name, input, signal: what, ...before, ...out });
       count++;
       return out;
     };
@@ -100,6 +144,17 @@ export async function session({ createTaskSpace, config }) {
       const out = await evaluate((p) => p.collect());
       await evaluate((p) => p.floor(false));
       tell({ kind: "floor", ...out });
+    };
+    /**
+     * The second half of a press: not how soon it answered, but whether it did what it said. `fn` runs in the page
+     * until it returns true. Anything else it returns is what was seen instead.
+     */
+    const check = async (group, name, fn, arg, ms = 8000) => {
+      const end = Date.now() + ms;
+      let saw;
+      do { try { saw = await evaluate(fn, arg); } catch (e) { saw = String(e.message ?? e).split("\n")[0]; } if (saw === true) break; await page.waitForTimeout(50); } while (Date.now() < end);
+      tell({ kind: "check", group, name, ok: saw === true, ...(saw === true ? {} : { saw: JSON.stringify(saw) ?? "nothing" }) });
+      return saw === true;
     };
     const toolsFor = (group) => {
       const press = async (sel, at, clicks = 1) => { const p = await aim(sel, at); for (let i = 0; i < clicks; i++) await page.mouse.click(p.x, p.y); };
@@ -118,32 +173,58 @@ export async function session({ createTaskSpace, config }) {
           if (now !== (on ? "Pause" : "Play")) { await page.keyboard.press("Space"); await page.waitForTimeout(120); }
         },
         read: (fn) => evaluate(fn), has: (sel) => page.evaluate((s) => !!document.querySelector(s), sel),
-        idle: () => page.waitForFunction(() => document.querySelector("[data-testid=job]")?.dataset.done !== "false", undefined, { timeout: 30_000 }),
+        check: (name, fn, arg, ms) => check(group, name, fn, arg, ms),
+        /** One more file was handed over, with this name and these first bytes, and the note says so. A note that went away with an error is no success. */
+        got: async (name, file, head, ms = 30_000) => {
+          expected++;
+          return check(group, name, (p, a) => {
+            const job = p.tools.find("[data-testid=job]"), notice = p.tools.find("[data-testid=notice]")?.textContent ?? "", last = p.saved.at(-1);
+            if (/was not made/.test(notice)) return notice;
+            const seen = { files: p.saved.length, last: last && { name: last.name, size: last.size, head: last.head.slice(0, 24) }, note: job?.textContent ?? null, done: job?.dataset.done ?? null };
+            return (p.saved.length === a.expected && new RegExp(a.file).test(last.name) && last.size > 500 && new RegExp(a.head).test(last.head) && job?.dataset.done === "true" && job.textContent.includes(last.name)) || seen;
+          }, { expected, file, head }, ms);
+        },
+        /** Nothing came of it: no file, no note, no complaint. Looks again after a while, since a late file is the one to fear. */
+        nothing: async (name, ms = 700) => {
+          await page.waitForTimeout(ms);
+          return check(group, name, (p, n) => (p.saved.length === n && !p.tools.find("[data-testid=job]") && !p.tools.find("[data-testid=notice]")) || { files: p.saved.map((x) => x.name), note: p.tools.find("[data-testid=job]")?.textContent ?? null, notice: p.tools.find("[data-testid=notice]")?.textContent ?? null }, expected, 300);
+        },
+        /** For files that are checked elsewhere. */
+        expect: (n) => { expected += n; },
         until: async (what, fn) => { for (let i = 0; i < 150; i++) { if (await evaluate(fn)) return; await page.waitForTimeout(60); } throw new Error(`waited too long: ${what}`); },
         pause: (ms) => page.waitForTimeout(ms),
         skip: (name, why) => tell({ kind: "skip", group, name, why }),
         upload: async () => { await page.setInputFiles("[data-testid=upload]", [footage]); await page.waitForFunction(() => /^Opened|3 cuts ready/.test(document.querySelector("[data-testid=notice], [data-testid=hud]")?.textContent ?? "") || !!document.querySelector(".pill") && document.querySelectorAll(".lane").length === 0, undefined, { timeout: 30_000 }); await page.waitForTimeout(1200); },
       };
     };
+    const broke = async (group, run, e) => {
+      tell({ kind: "broken", group, run, error: String(e.message ?? e).split("\n")[0] });
+      await open();
+    };
     for (const g of chosen) {
       const t = toolsFor(g.name);
-      if (g.once) await g.once(t);
+      where = g.name;
+      if (g.once) try { await g.once(t); } catch (e) { await broke(g.name, 0, e); }
       for (let i = 0; i < runs; i++) {
         const free = await quiet(), began = Date.now();
         try { count = 0; await g.round(t, i); for (let k = 0; k < Math.ceil(count / 10); k++) await floor(); tell({ kind: "round", group: g.name, run: i, freeCpu: free, ms: Date.now() - began }); }
-        catch (e) {
-          tell({ kind: "broken", group: g.name, run: i, error: String(e.message ?? e).split("\n")[0] });
-          const errors = await page.evaluate(() => window.__perf.errors);
-          for (const error of errors) tell({ kind: "error", error });
-          await open();
-        }
+        catch (e) { await broke(g.name, i, e); }
+        await listen();
       }
+      await check(g.name, "No file that nobody asked for", (p, n) => p.saved.length === n || p.saved.map((x) => x.name), expected, 300);
     }
-    if (!only || new RegExp(only, "i").test("bursts")) {
-      if (chosen.length) { await page.keyboard.press("Escape"); await erase(page, url, scratch); await open(); }
+    // All of them once, or the ones asked for by name as often as everything else.
+    const all = !only || new RegExp(only, "i").test("bursts"), hurry = all ? bursts : Array.from({ length: runs }, () => bursts.filter((b) => new RegExp(only, "i").test(b.name))).flat();
+    if (hurry.length) {
+      where = "Bursts";
+      if (chosen.length) { await page.keyboard.press("Escape"); await erase(); await open(); }
       const t = toolsFor("Bursts");
-      for (const b of bursts) {
+      let again = 0;
+      for (const b of hurry) {
         try {
+          if (!all && b === hurry[0] && again++) { await erase(); await open(); } // each time from the same start
+          // Every one of them starts on the stage, standing still, whatever the one before it left behind.
+          await t.do.key("s"); await t.play(false); await t.do.key("1");
           await steady();
           const from = await evaluate((p) => ({ ...p.mark(), saved: p.saved.length }));
           await b.run(t);
@@ -151,23 +232,20 @@ export async function session({ createTaskSpace, config }) {
           const seen = await evaluate((p, m) => ({ ...p.since(m), saved: p.saved.length - m.saved }), from), right = await evaluate(b.holds, b.count ? seen[b.count] : null);
           tell({ kind: "burst", name: b.name, right, ...seen });
         } catch (e) { tell({ kind: "burst", name: b.name, right: false, error: String(e.message ?? e).split("\n")[0] }); }
+        await listen();
       }
+      where = "Unscreened";
+      if (all) try { for (let i = 0; i < runs; i++) await unscreened(toolsFor("Unscreened")); } catch (e) { tell({ kind: "broken", group: "Unscreened", run: 0, error: String(e.message ?? e).split("\n")[0] }); }
     }
-    for (const error of await page.evaluate(() => window.__perf.errors)) tell({ kind: "error", error });
+    where = "end";
     tell({ kind: "bare", when: "after", samples: await bare(7) });
-    tell({ kind: "end", waitedMs: waited });
+    whole = { kind: "end", waitedMs: waited };
   } finally {
-    try { await erase(page, url, scratch); } catch (e) { tell({ kind: "note", text: `The scratch database was left behind: ${e.message}` }); }
+    let left;
+    try { left = await erase(); await listen(); } catch (e) { left = [`unknown, ${e.message}`]; }
+    tell({ kind: "clean", left });
     await task.finish({ keep: [] });
+    // Only now is the run over. If closing the space fails, this line is missing and the run does not count.
+    if (whole) tell(whole);
   }
-}
-
-/** Only what this run made: its own database and its own two keys. */
-async function erase(page, url, scratch) {
-  await page.goto(new URL("/icon.svg", url).href);
-  await page.evaluate((s) => new Promise((ok) => {
-    for (const k of Object.keys(localStorage)) if (k.endsWith(s)) localStorage.removeItem(k);
-    const r = indexedDB.deleteDatabase(`altcuts${s}`);
-    r.onsuccess = r.onerror = r.onblocked = () => ok();
-  }), scratch);
 }

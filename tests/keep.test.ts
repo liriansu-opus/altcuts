@@ -24,7 +24,7 @@ const talk = () => {
 test("a round trip keeps the live cut, new cuts, comments and every verdict with its reason", () => {
   const doc = CutDoc.open(SQL, bytes), before = doc.graph(), live = { ...cutsOf(before)[0].switches, sw_hook: "gpt" };
   const cut = doc.edit("Save", () => doc.saveCut({ name: "Mine", switches: live, bet: "Mine to test.", origin: "assembled" }), { author: "you" });
-  doc.setSwitches(live, cut.id);
+  doc.setSwitches(live, cut);
   doc.setVerdict("sw_body", "opus", "FIRE", "Closest lens");
   doc.setVerdict("sw_body", "gpt", "KEEP", "Good spare");
   doc.setVerdict("sw_hook", "gemini", "KILL", "Explains too much");

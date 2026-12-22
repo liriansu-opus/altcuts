@@ -1,17 +1,19 @@
 "use client";
 /** Runs one clock over one or more players: the stage has one, the audition grid has three. */
+import { Beat } from "./beat.ts";
 import type { Plan } from "../cut/types.ts";
 import { audioContext, type MediaLibrary } from "./media.ts";
 import { Player } from "./player.ts";
 import { Transport } from "./transport.ts";
 
-type Tick = (t: number, playing: boolean) => void;
+type Tick = (t: number, playing: boolean, beat: boolean) => void;
 
 export class Director {
   readonly transport = new Transport();
   readonly players: (Player | null)[] = [];
   readonly media: MediaLibrary;
   private ticks = new Set<Tick>();
+  private beat = new Beat();
   private raf = 0;
   private switchFrom = 0;
   /** How long the last hot switch took to reach the screen. */
@@ -54,7 +56,8 @@ export class Director {
       const p = this.players[0], seg = p?.plan?.segments.find((s) => t < s.end);
       if (p && seg?.picture && p.main.showing(seg.picture.asset, seg.picture.in + (t - seg.start))) this.lastSwitch = { ms: performance.now() - this.switchFrom, pending: false };
     }
-    for (const fn of this.ticks) fn(t, tr.playing);
+    const beat = this.beat.next(performance.now());
+    for (const fn of this.ticks) fn(t, tr.playing, beat);
   }
   /** What is not here yet, but needed to keep playing from `t`. */
   needs(plans: (Plan | null | undefined)[], t: number, ahead?: number) {
