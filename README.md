@@ -12,8 +12,6 @@
 
 Editing software makes you choose. You pick one take and the others go quiet. Here every version stays alive in one file, and the voice carries on from the word it was on when you switch.
 
-The three demo edits were made by hand and named after models, to show what comparing models feels like. They are not recorded model output. To get real proposals from a model, see [Live AI](#live-ai-if-you-want-it).
-
 ## What you can do
 
 - **Switch cuts while the film plays.** The playhead lands on the same word in the other cut. If that line was cut, it goes to the nearest line that was kept and tells you what it skipped.

@@ -74,8 +74,7 @@ html[data-own] .boot .poster { visibility: hidden; }
 .menu button { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; width: 100%; padding: 9px 12px; border-radius: 10px; font-weight: 550; }
 .menu button:hover:not(:disabled) { background: #ffffff12; }
 .menu button:disabled { color: var(--low); cursor: default; }
-.menu small, .menu-foot { font-size: 12px; font-weight: 400; color: var(--low); }
-.menu-foot { margin: 6px 12px 0; padding: 10px 0 8px; border-top: 1px solid var(--line); line-height: 1.4; }
+.menu small { font-size: 12px; font-weight: 400; color: var(--low); }
 
 /* ---- stage ----
    Everything under the picture shares its width. The picture takes the height that is left. */

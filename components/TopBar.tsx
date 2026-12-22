@@ -70,7 +70,6 @@ function More() {
         <button role="menuitem" onClick={() => { close(); cut.current?.click(); }}>Open .cut</button>
         <button role="menuitem" onClick={() => { close(); video.current?.click(); }}>Upload video<small>Stays on this machine</small></button>
         <button role="menuitem" disabled={s.sample && s.saved === "clean"} onClick={() => { close(); void room.reset(); }} data-testid="reset">Reset</button>
-        {s.sample && <p className="menu-foot">The three demo edits were made by hand and named after models.</p>}
       </>}</Menu>
     </>
   );

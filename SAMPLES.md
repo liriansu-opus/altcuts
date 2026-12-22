@@ -92,6 +92,4 @@ Lines from the first two are numbered `l1`, `l2` and so on.
 
 ## About the bundled film
 
-Its three cuts, **Opus 5.6**, **GPT 6.3 Astra** and **Gemini Neon**, were edited by hand and named after models. The names are labels in the manifest, not a claim about what those models produced.
-
 It is original. The presenter and the sets are drawn with three.js in `scripts/footage`, and the script was written for this project. The voice is a macOS system voice rendered on a Mac. Check that its terms fit your use before you reuse the audio, or record your own: the manifest above is all it takes.
