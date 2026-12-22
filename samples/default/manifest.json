@@ -142,7 +142,7 @@
     }
   ],
   "comments": [
-    { "cut": "full", "slot": "sw_hook", "line": "survived", "word": 6, "x": 0.5, "y": 0.24, "author": "Mara", "text": "This is the line. Could one version open on it with no run-up at all?" },
-    { "cut": "full", "slot": "sw_turn", "line": "stop_asking", "word": 6, "x": 0.36, "y": 0.52, "author": "Jonah", "text": "The pause after this is long. Try a tighter one." }
+    { "cut": "full", "slot": "sw_hook", "line": "survived", "word": 6, "x": 0.68, "y": 0.2, "author": "Mara", "text": "This is the line. Could one version open on it with no run-up at all?" },
+    { "cut": "full", "slot": "sw_turn", "line": "stop_asking", "word": 6, "x": 0.3, "y": 0.36, "author": "Jonah", "text": "The pause after this is long. Try a tighter one." }
   ]
 }

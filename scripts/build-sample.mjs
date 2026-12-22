@@ -104,6 +104,10 @@ for (const [i, slot] of M.slots.entries()) {
   });
 }
 
+// The same canonical hash cutfile computes, so its tools accept the cached render as current.
+const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(",")}]` : v && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}` : JSON.stringify(v));
+const lockHash = (c) => sha(canonical({ kind: "code", asset_id: c.asset, in: null, out: null, duration: [...c.duration], rate: [1, 1], op_name: null, params: c.params, children: [], asset_sha256: c.sha }));
+
 const optionNode = (path) => path.split("/").join("__");
 doc.edit("Pin B-roll to words", () => {
   for (const o of M.overlays ?? []) {
@@ -120,7 +124,7 @@ doc.edit("Pin B-roll to words", () => {
       if (o.code) {
         const params = JSON.stringify(o.params ?? {});
         doc.insert("nodes", { id: nid, overlay_id: id, kind: "code", asset_id: asset, duration_num: d[0], duration_den: d[1], params, meta: JSON.stringify({ title: o.label }) });
-        if (o.cache) doc.insert("locks", { node_id: nid, input_hash: sha(readFileSync(abs(here, o.code)) + params), cached_uri: o.cache, sha256: sha(readFileSync(join(out, o.cache))) });
+        if (o.cache) doc.insert("locks", { node_id: nid, input_hash: lockHash({ asset, sha: sha(readFileSync(abs(here, o.code))), duration: d, params: o.params ?? {} }), cached_uri: o.cache, sha256: sha(readFileSync(join(out, o.cache))) });
       } else doc.insert("nodes", { id: nid, overlay_id: id, kind: "media", asset_id: asset, in_num: 0, in_den: 1, out_num: d[0], out_den: d[1], meta: JSON.stringify({ title: o.label }) });
     }
   }
@@ -128,7 +132,7 @@ doc.edit("Pin B-roll to words", () => {
 
 for (const c of M.comments ?? []) {
   const g = doc.graph(), cut = M.cuts.find((x) => x.id === c.cut), plan = resolve(g, cut.switches), line = plan.lines.find((l) => l.id === c.line && l.slot === c.slot), w = line.words[c.word];
-  doc.addComment({ text: c.text, at: w.start, switches: cut.switches, x: c.x, y: c.y, event: w.event, line: line.id, quote: w.text, cut: cut.name, author: c.author });
+  doc.addComment({ text: c.text, at: w.start, switches: cut.switches, x: c.x, y: c.y, event: w.event, line: line.id, quote: w.text.replace(/[.,]+$/, ""), cut: cut.id, author: c.author });
 }
 
 const g = doc.graph();

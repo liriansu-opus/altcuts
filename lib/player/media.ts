@@ -41,16 +41,17 @@ export class MediaLibrary {
   readonly clips = new Map<string, Clip>();
   get(asset: string) { return this.clips.get(asset) ?? null; }
 
-  async load(g: Graph, base: string, onProgress: (done: number, total: number) => void) {
+  /** `local` holds files the person dropped together with the .cut, by file name. */
+  async load(g: Graph, base: string, onProgress: (done: number, total: number) => void, local: Map<string, Blob> = new Map()) {
     const list = [...g.assets.values()].filter((a) => a.uri && ["video", "audio", "av", "image"].includes(a.kind) && !this.clips.has(a.id));
     let done = 0;
     onProgress(0, list.length);
     const missing: string[] = [];
     await Promise.all(list.map(async (a) => {
       try {
-        const res = await fetch(base + a.uri);
-        if (!res.ok) throw new Error(String(res.status));
-        this.clips.set(a.id, await makeClip(a.id, await res.blob(), a.kind === "av" || a.kind === "audio"));
+        const mine = local.get(a.uri!.split("/").at(-1)!), res = mine ? null : await fetch(base + a.uri);
+        if (res && !res.ok) throw new Error(String(res.status));
+        this.clips.set(a.id, await makeClip(a.id, mine ?? (await res!.blob()), a.kind === "av" || a.kind === "audio"));
       } catch { missing.push(a.uri!); }
       onProgress(++done, list.length);
     }));

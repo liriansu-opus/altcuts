@@ -212,6 +212,9 @@ export class CutDoc {
     this.setMeta("film", this.filmId(), { [KEY.cuts]: [...cutsOf(this.graph()), saved] });
     return saved;
   }
+  renameCut(id: string, name: string) {
+    this.edit(`Rename cut to ${name}`, () => this.setMeta("film", this.filmId(), { [KEY.cuts]: cutsOf(this.graph()).map((c) => (c.id === id ? { ...c, name } : c)) }), { author: "you" });
+  }
   removeCut(id: string) {
     const cuts = cutsOf(this.graph());
     const cut = cuts.find((c) => c.id === id);

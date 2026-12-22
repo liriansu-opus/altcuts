@@ -51,6 +51,7 @@ export function composeLocally(g: Graph, baseId: string, intent: string, comment
     // Changing camera at the join hides the missing pause.
     const alt = (l: SourceLine, i: number) => (l.setups.length > 1 ? l.setups[(l.setups.findIndex((s) => s.picture === livePicture(l)) + i) % l.setups.length].picture : undefined);
     if (tight.length === lines.length && lines.every((l) => l.setups.length < 2)) return null;
+    if (!tight.some((l) => l.setups.length > 1)) return { title: "Only what counts", bet: "The line lands harder without what stood between it and the next beat.", changes: [{ switch: pinnedSlot.switch, build: { label: "Trimmed", note: "Keeps the pinned line and the way out, drops the rest.", lines: tight.map((l) => ref(l)) } }] };
     return { title: "Close the gap", bet: "Cutting to another camera on the join makes the pause disappear.", changes: [{ switch: pinnedSlot.switch, build: { label: "Tight join", note: "A new angle on every line, so the silence between them can go.", lines: tight.map((l, i) => ref(l, alt(l, i))) } }] };
   } });
 

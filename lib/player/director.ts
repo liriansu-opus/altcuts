@@ -47,15 +47,20 @@ export class Director {
     }
     for (const fn of this.ticks) fn(t, tr.playing);
   }
+  /** `t` is the film time now. Sound is scheduled a hair ahead, so it starts that much further into the film. */
   private start(t: number) {
-    const when = this.transport.pin(t, this.transport.audible ? 0.008 : 0);
+    const ahead = this.transport.audible ? 0.008 : 0, when = this.transport.pin((t += ahead), ahead);
     for (const p of this.players) p?.schedule(t, when);
   }
 
-  setPlans(plans: Plan[], time?: number) {
+  /**
+   * Swap what plays. `asOf` is the clock reading `time` was worked out from: whatever passed since
+   * then is added back, so a switch inside one take continues on the exact sample.
+   */
+  setPlans(plans: Plan[], time?: number, asOf?: number) {
     this.transport.duration = Math.max(0, ...plans.map((p) => p.duration));
     this.players.forEach((p, i) => { if (p) p.plan = plans[i] ?? null; });
-    if (time !== undefined) { this.switchFrom = performance.now(); this.lastSwitch = { ms: 0, pending: true }; this.seek(time); }
+    if (time !== undefined) { this.switchFrom = performance.now(); this.lastSwitch = { ms: 0, pending: true }; this.seek(time + (asOf !== undefined && this.transport.playing ? Math.max(0, this.transport.now() - asOf) : 0)); }
   }
   async unlock() {
     if (audioContext().state !== "running") await audioContext().resume().catch(() => {});
