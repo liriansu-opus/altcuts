@@ -61,7 +61,12 @@ function Scrub() {
 function Shelf() {
   const s = useRoom(), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null);
   useTick((t) => { const v = clock(t); if (time.current && time.current.textContent !== v) time.current.textContent = v; });
-  useEffect(() => { shelf.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" }); }, [s.cut?.id, s.cuts.length]);
+  useEffect(() => {
+    const show = () => shelf.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    show();
+    addEventListener("resize", show);
+    return () => removeEventListener("resize", show);
+  }, [s.cut?.id, s.cuts.length]);
   return (
     <div className="shelf">
       <button className="round" onClick={() => room.toggle()} aria-label={s.playing ? "Pause" : "Play"} title="Space"><Icon name={s.playing ? "pause" : "play"} /></button>

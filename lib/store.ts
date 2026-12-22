@@ -112,7 +112,7 @@ class Room {
   set(patch: Partial<State>) { this.state = { ...this.state, ...patch }; for (const fn of this.listeners) fn(); }
   tell(text: string, action?: Notice["action"]) { this.set({ notice: { text, action } }); }
   /** Good news with a way back. It leaves on its own, unlike a problem. */
-  private tellOnce(text: string, action?: Notice["action"]) { this.tell(text, action); const { notice } = this.state; setTimeout(() => { if (this.state.notice === notice) this.set({ notice: null }); }, 10_000); }
+  private tellOnce(text: string, action?: Notice["action"]) { this.tell(text, action); const { notice } = this.state; setTimeout(() => { if (this.state.notice === notice) this.set({ notice: null }); }, 7000); }
 
   // ---- opening films ----
   async boot() {
@@ -586,18 +586,28 @@ class Room {
   private fcpxml() { return toFcpxml(this.state.g, this.state.plan, this.state.cut?.name ?? "Mix"); }
   exportFcpxml() { return this.out(`${this.stem}.fcpxml`, "Writing the FCPXML", async () => new Blob([this.fcpxml()], { type: "application/xml" })); }
   exportBundle() {
-    return this.out(`${this.project}-bundle.zip`, "Packing the bundle", async (progress) => {
-      const xml = this.fcpxml(), { g } = this.state, text = new TextEncoder(), used = [...g.assets.values()].filter((a) => a.uri && xml.includes(`./${encodeURI(a.uri)}"`));
-      await this.media.ensure(used.map((a) => a.id));
-      const files: [string, Uint8Array][] = [[`${this.stem}.fcpxml`, text.encode(xml)], [this.state.fileName, this.doc.export()]];
-      for (const [i, a] of used.entries()) {
+    return this.out(`${this.project}-bundle.zip`, "Packing the bundle", async (progress, signal) => {
+      const { g } = this.state, takes = [...g.assets.values()].filter((a) => a.uri && PLAYABLE.has(a.kind)), files: [string, Uint8Array][] = [[`${this.stem}.fcpxml`, new TextEncoder().encode(this.fcpxml())], [this.state.fileName, this.doc.export()]];
+      await this.media.ensure(takes.map((a) => a.id));
+      // The .cut names every take and the finished graphics, so all of them travel with it.
+      for (const [i, a] of takes.entries()) {
         const clip = this.media.get(a.id);
         if (!clip) throw new Error(`${a.uri} is missing.`);
         files.push([a.uri!, new Uint8Array(await clip.blob.arrayBuffer())]);
-        progress((i + 1) / (used.length + 1));
+        progress((i + 1) / (takes.length + 1));
+      }
+      for (const uri of new Set(g.locks.flatMap((l) => l.uri ?? []))) {
+        const blob = await this.graphic(uri, signal);
+        if (blob) files.push([uri, new Uint8Array(await blob.arrayBuffer())]);
       }
       return zip(files);
     });
+  }
+  /** A live graphic of the bundled film, already rendered. Addresses in any other .cut are not fetched. */
+  private async graphic(uri: string, signal: AbortSignal) {
+    if (!this.state.sample || !/^media\/[\w-]+\.\w+$/.test(uri)) return null;
+    const res = await fetch(SAMPLE + uri, { signal });
+    return res.ok ? res.blob() : null;
   }
   /** The bundled cuts ship as finished files. */
   get prerendered() { const { sample, cut } = this.state; return sample && cut?.origin === "original" && cut.render && /^renders\/[\w-]+\.mp4$/.test(cut.render) ? SAMPLE + cut.render : null; }
@@ -613,7 +623,7 @@ class Room {
       await this.media.ensure(assetsOf(plan));
       if (how === "browser") {
         const { renderMp4 } = await import("./export/mp4-browser.ts");
-        const made = await renderMp4({ g, plan, clip: (id) => this.media.get(id), cached: async (uri) => (sample && /^media\/[\w-]+\.\w+$/.test(uri) ? fetch(SAMPLE + uri, { signal }).then((r) => (r.ok ? r.blob() : null)) : null), onProgress: progress, signal });
+        const made = await renderMp4({ g, plan, clip: (id) => this.media.get(id), cached: (uri) => this.graphic(uri, signal), onProgress: progress, signal });
         return { blob: made.blob, note: skipped(made.skipped) };
       }
       const body = new FormData();

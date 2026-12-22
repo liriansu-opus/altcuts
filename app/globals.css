@@ -362,6 +362,7 @@ h3.resolved { margin: 20px 0 10px; color: var(--low); }
 .inspector footer { display: grid; gap: 8px; }
 
 .toasts { position: fixed; z-index: 90; left: 50%; bottom: 26px; translate: -50%; display: grid; justify-items: center; gap: 8px; }
+.view-grid .toasts { top: 58px; bottom: auto; align-content: start; } /* the shelf at the bottom is in use there */
 .toast { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; max-width: 620px; padding: 11px 14px 11px 18px; border-radius: 8px; background: var(--text); color: #0a0a0b; font-weight: 550; animation: card .2s var(--ease); }
 .toast .act { flex: none; text-decoration: underline; text-underline-offset: 3px; font-weight: 650; }
 .toast.job { background: #26262b; color: var(--text); box-shadow: 0 14px 40px #000a; padding-right: 18px; }

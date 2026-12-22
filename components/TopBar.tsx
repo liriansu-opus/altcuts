@@ -52,9 +52,9 @@ function Export() {
         <div className="menu" role="menu">
           <p className="menu-head">{s.cut?.name ?? "Mix"} <span className="num">{clock(s.plan.duration)}</span></p>
           <button role="menuitem" disabled={busy} onClick={pick(() => room.exportMp4(ready ? "ready" : "browser"))} data-testid="export-mp4">Export MP4<small>{ready ? "Already rendered" : "Rendered in this browser, nothing is uploaded"}</small></button>
-          {s.ffmpeg && <button role="menuitem" disabled={busy} onClick={pick(() => room.exportMp4("ffmpeg"))} data-testid="export-ffmpeg">MP4 with ffmpeg<small>Found on this machine, and faster</small></button>}
+          {s.ffmpeg && <button role="menuitem" disabled={busy} onClick={pick(() => room.exportMp4("ffmpeg"))} data-testid="export-ffmpeg">MP4 with ffmpeg<small>Found on this machine</small></button>}
           <button role="menuitem" disabled={busy} onClick={pick(() => room.exportFcpxml())} data-testid="export-fcpxml">Export FCPXML<small>For Final Cut Pro and DaVinci Resolve</small></button>
-          <button role="menuitem" disabled={busy} onClick={pick(() => room.exportBundle())} data-testid="export-bundle">Export Bundle (.zip)<small>FCPXML, .cut and media, opens without relinking</small></button>
+          <button role="menuitem" disabled={busy} onClick={pick(() => room.exportBundle())} data-testid="export-bundle">Export Bundle (.zip)<small>FCPXML, .cut and every take, opens without relinking</small></button>
           <button role="menuitem" disabled={busy} onClick={pick(() => room.downloadCut())} data-testid="export-cut">Download .cut<small>Every cut, comment and verdict in one SQLite file</small></button>
         </div>
       )}
