@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
+  // Keep `next dev` from writing files into a fresh clone.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   reactStrictMode: false, // the player owns real <video> elements and an audio clock; mounting them twice only wastes decoders
   poweredByHeader: false,
   devIndicators: false,
