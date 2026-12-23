@@ -27,26 +27,50 @@ export class Gate {
 }
 
 // ---- storage ----
-export const db = { films: new Map<string, unknown>(), takes: new Map<string, unknown>(), log: [] as string[], writes: new Gate() };
+type Fault = "throw" | "abort" | null;
+/**
+ * `writes` holds every write back. `heard` lists what was asked for, the moment it is asked, and `log` what came of it.
+ * `fault` breaks one request: it throws on the spot, or the transaction it belongs to is taken back at the end.
+ */
+export const db = { films: new Map<string, unknown>(), takes: new Map<string, unknown>(), log: [] as string[], heard: [] as string[], writes: new Gate(), fault: null as null | ((what: string) => Fault) };
 export const kept = (slot: "current" | "previous") => db.films.get(slot) as Saved | undefined;
 const answer = (work: (req: Record<string, unknown>) => void) => { const req: Record<string, unknown> = {}; queueMicrotask(() => work(req)); return req; };
-put("indexedDB", { open: () => answer((req) => {
-  req.result = {
-    close() {}, createObjectStore() {},
-    transaction(name: "films" | "takes", mode: string) {
-      const tx: Record<string, unknown> = {}, map = db[name], jobs: (() => void)[] = [];
-      const ask = (fn: () => unknown) => { const r: Record<string, unknown> = {}; jobs.push(() => { r.result = fn(); }); return r; };
-      tx.objectStore = () => ({
-        get: (k: string) => ask(() => map.get(k)), getAllKeys: () => ask(() => [...map.keys()]),
-        put: (v: unknown, k: string) => { const copy = structuredClone(v); return ask(() => { db.log.push(`put ${k}`); map.set(k, copy); }); },
-        delete: (k: string) => ask(() => { db.log.push(`delete ${k}`); map.delete(k); }),
-      });
-      void (async () => { await sleep(0); if (mode === "readwrite") await db.writes.pass(); for (const j of jobs) j(); (tx.oncomplete as () => void)?.(); })();
-      return tx;
-    },
+const call = (f: unknown) => { if (typeof f === "function") f(); };
+const full = () => new DOMException("There is no room left.", "QuotaExceededError");
+/** All of a transaction lands, or none of it. */
+function transaction(name: "films" | "takes", mode: string) {
+  const tx: Record<string, unknown> = { error: null }, jobs: (() => void)[] = [], done: [string, () => void][] = [];
+  let draft = new Map<string, unknown>(), over = false;
+  const undo = (error: unknown) => { if (over) return; over = true; tx.error = error; queueMicrotask(() => call(tx.onabort)); };
+  const ask = (what: string, fn: () => unknown) => {
+    if (over) throw new DOMException("The transaction is over.", "TransactionInactiveError");
+    const fault = db.fault?.(what);
+    db.heard.push(what);
+    if (fault === "throw") throw full();
+    const r: Record<string, unknown> = {};
+    jobs.push(() => { if (fault === "abort") return undo(full()); r.result = fn(); try { call(r.onsuccess); } catch { undo(new DOMException("A handler failed.", "AbortError")); } });
+    return r;
   };
-  (req.onsuccess as () => void)();
-}) });
+  const write = (what: string, fn: (to: Map<string, unknown>) => void) => ask(what, () => { fn(draft); done.push([what, () => fn(db[name])]); });
+  tx.abort = () => undo(null);
+  tx.objectStore = () => ({
+    get: (k: string) => ask(`get ${k}`, () => draft.get(k)), getAllKeys: () => ask("keys", () => [...draft.keys()]),
+    put: (v: unknown, k: string) => { const copy = structuredClone(v); return write(`put ${k}`, (to) => to.set(k, copy)); },
+    delete: (k: string) => write(`delete ${k}`, (to) => to.delete(k)),
+  });
+  void (async () => {
+    await sleep(0);
+    if (mode === "readwrite") await db.writes.pass();
+    draft = new Map(db[name]);
+    for (const job of jobs) { if (over) break; job(); }
+    if (over) return;
+    over = true;
+    for (const [what, land] of done) { land(); db.log.push(what); }
+    call(tx.oncomplete);
+  })();
+  return tx;
+}
+put("indexedDB", { open: () => answer((req) => { req.result = { close() {}, createObjectStore() {}, transaction }; call(req.onsuccess); }) });
 for (const name of ["localStorage", "sessionStorage"]) { const m = new Map<string, string>(); put(name, { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }); }
 
 // ---- a page ----
@@ -89,17 +113,17 @@ const rooms: Room[] = [];
 /** A page at `to`, with nothing loaded yet. Call `boot` on it. */
 export function visit(to = "/") {
   at = new URL(to, "http://localhost:3000"); doc.visibilityState = "visible";
-  net.asked.length = 0; net.films = () => null; net.gate.release(); db.writes.release(); db.log.length = 0;
+  net.asked.length = 0; net.films = () => null; net.gate.release(); db.writes.release(); db.fault = null; db.log.length = db.heard.length = 0;
   const room = new Room({ sql: async () => SQL });
   rooms.push(room);
   return room;
 }
 /** Leave every page that was visited: nothing asks, nothing is open. */
 export async function leave() {
-  net.gate.release(); db.writes.release();
+  net.gate.release(); db.writes.release(); db.fault = null;
   for (const r of rooms) { r.unfollow(); await until("the room to be quiet", () => r.state.saved !== "saving"); r.doc?.close(); }
   rooms.length = 0;
-  db.films.clear(); db.takes.clear(); db.log.length = 0;
+  db.films.clear(); db.takes.clear(); db.log.length = db.heard.length = 0;
 }
 
 const place = scratch();

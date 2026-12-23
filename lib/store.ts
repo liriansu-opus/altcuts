@@ -17,7 +17,7 @@ import { newFilmFromVideo } from "./cut/upload.ts";
 import { save, sizeOf, zip } from "./download.ts";
 import type { Mp4Request } from "./export/mp4-browser.ts";
 import { linkOf, lookOnly, openLink, withoutLink, type Link } from "./follow.ts";
-import { dropFilm, keyOf, loadFilm, loadTake, saveFilm, saveTake, type Saved } from "./persist.ts";
+import { NoStorage, keyOf, loadFilm, loadTake, putAside, saveFilm, saveTake, type Saved } from "./persist.ts";
 import { Director } from "./player/director.ts";
 import { MediaLibrary, PLAYABLE, get, makeClip, type Clip, type Source } from "./player/media.ts";
 import { Player } from "./player/player.ts";
@@ -113,7 +113,9 @@ interface Shot { g: Graph; plan: Plan; live: Switches; sample: boolean; title: s
 /** The two heavy things the room is handed rather than makes: the database engine, and the renderer nobody loads before they export. */
 interface Tools { sql: () => Promise<SqlJsStatic>; render: (job: Mp4Request) => Promise<{ blob: Blob; skipped: number }> }
 
-/** What a film that came through a link does not take. Playing a mix that is already a cut is fine, and so is putting the pin away. */
+/** The film that leaves could not be put away, so it does not leave. `again` is false when trying again cannot help. */
+class NotAside extends Error { readonly again: boolean; constructor(message: string, again: boolean) { super(message); this.again = again; } }
+/** What changes the film. While the room changes films none of it is taken. A film that came through a link never takes it. Playing a mix that is already a cut is fine, and so is putting the pin away. */
 const EDITS = ["renameCut", "removeCut", "verdict", "resolveComment", "propose", "accept", "renameLine", "startComment", "saveDraft", "keepMix", "reset"] as const;
 
 export class Room {
@@ -121,7 +123,8 @@ export class Room {
   constructor(tools: Partial<Tools> = {}) {
     this.tools = { sql: SQL, render: async (job) => (await import("./export/mp4-browser.ts")).renderMp4(job), ...tools };
     lookOnly<Room>(this, [...EDITS], (name, args) => {
-      const { shared, cuts, live, commenting } = this.state;
+      const { shared, cuts, live, commenting, busy } = this.state;
+      if (busy) { this.say("Changing films", "try again in a moment"); return true; }
       if (!shared || (name === "startComment" && !(args[0] ?? !commenting)) || (name === "keepMix" && cuts.some((c) => same(c.switches, (args[0] as Switches) ?? live)))) return false;
       this.tell("This film is shared for watching. To change it, export the .cut and open that.");
       return true;
@@ -191,10 +194,11 @@ export class Room {
       const link = linkOf(location);
       if (link) await this.openShared(link, epoch);
       else {
-        const saved = await quiet(loadFilm("current"), 2500, undefined);
+        const read = await quiet(loadFilm("current").then((film) => ({ film })), 2500, null), saved = read?.film;
         const next = (saved && (await this.restored(saved, stale))) ?? (stale() ? null : await this.sampleFilm());
         if (!next || stale()) { next?.doc.close(); return; }
         this.enter(next, epoch);
+        this.unread = !next.saved && (!read || !!saved);
       }
       if (!stale()) this.director!.play();
     } catch (e) { if (!stale()) this.set({ status: "error", error: (e as Error).message }); }
@@ -297,7 +301,7 @@ export class Room {
     this.epoch = epoch;
     clearTimeout(this.keeping); // what is still to be written belongs to the film that leaves, see setAside
     this.keeping = undefined;
-    this.owed = false;
+    this.owed = this.unread = false;
     this.turn++;
     // An export has stopped already, when the change began. What still runs was meant for the film that leaves now.
     const { job } = this.state, stopped = [this.stopped, job && !job.done && job.cancel ? `${job.label} was stopped.` : ""].filter(Boolean).join(" ");
@@ -364,6 +368,7 @@ export class Room {
   }
   private async bring(file: File, files: File[], epoch: number, stale: () => boolean) {
     let doc: CutDoc | null = null, clip: Clip | null = null, note: Job | null = null;
+    const { full } = this;
     const heard = () => { if (note && this.state.job === note) this.set({ job: null }); };
     try {
       const sql = await this.tools.sql();
@@ -395,7 +400,7 @@ export class Room {
         said = [made.spoken ? `Found ${made.phrases} phrases` : "No clear speech found, split evenly", "3 cuts ready"];
       } else throw new Error("Drop a video, or a .cut file.");
       heard();
-      const back = await this.setAside();
+      const back = await this.setAside(stale, `${file.name} was not opened`);
       if (stale()) return;
       const stopped = this.enter(next, epoch);
       doc = clip = null; // the room holds them now
@@ -404,11 +409,12 @@ export class Room {
       const dark = code > this.state.cards.length && "Live graphics that did not come with this app are switched off.";
       if (back || dark || stopped) this.tellOnce([(back || dark) && `Opened ${file.name}.`, back && "Your last film is kept.", dark, stopped].filter(Boolean).join(" "), back);
       this.director!.play();
-    } catch (e) { if (!stale()) this.tell((e as Error).message || "This file could not be opened."); }
+    } catch (e) { if (!stale()) this.refused(e as Error, () => this.open(files)); }
     finally {
       heard();
       doc?.close();
       if (clip) URL.revokeObjectURL(clip.url);
+      if (this.epoch !== epoch) this.full = full; // its takes had no room, and it is not here
       // Nothing came of it, and the page is still empty: open what it was going to open.
       if (!stale() && this.state.status === "loading") await this.first(epoch);
     }
@@ -420,6 +426,10 @@ export class Room {
     return id;
   }
   private full = false;
+  /** Why the other film is not here, with a way to try once more when that can help. */
+  private refused(e: Error, again: () => unknown) {
+    this.tell(e.message || "This file could not be opened.", e instanceof NotAside && e.again ? { label: "Try again", run: () => { this.set({ notice: null }); void again(); } } : undefined);
+  }
 
   // ---- keeping the film in this browser ----
   private keeping: ReturnType<typeof setTimeout> | undefined;
@@ -428,6 +438,12 @@ export class Room {
   private writing: Promise<void> = Promise.resolve();
   /** Something changed while the room was changing films. It is written once the room is open again, if the film is still here. */
   private owed = false;
+  /**
+   * This browser may hold a film that is not the one on screen: it could not be read when the page opened, or its takes
+   * are gone. The first save puts it aside instead of writing over it.
+   */
+  private unread = false;
+  private get back(): NonNullable<Notice["action"]> { return { label: "Go back", run: () => void this.changing((epoch, stale) => this.goBack(epoch, stale)) }; }
   private snapshot(): Saved {
     this.then.settle(); // half a press is never written down
     const { tab, proposals, applied, proposalNote, proposalFor, sample } = this.state;
@@ -451,7 +467,13 @@ export class Room {
     if (this.state.shared || this.state.status !== "ready") return this.writing;
     this.lastKeep = performance.now();
     const film = this.snapshot(), { epoch } = this, stale = () => epoch !== this.epoch || this.state.shared;
-    return (this.writing = this.writing.then(() => (stale() ? undefined : saveFilm("current", film))).then(
+    return (this.writing = this.writing.then(async () => {
+      if (stale()) return;
+      if (!this.unread) return saveFilm("current", film);
+      const found = await putAside(null, film);
+      this.unread = false;
+      if (found && !stale()) this.tellOnce("The film that was kept here before is still kept.", this.back);
+    }).then(
       () => { if (stale()) return; if (!this.keeping && !this.owed) this.set({ saved: this.full ? "failed" : "saved" }); if (this.full) throw new Error("full"); },
     ).catch(() => {
       if (stale()) return;
@@ -464,23 +486,32 @@ export class Room {
   private warned = false;
   /**
    * Keep the person's film as the previous one, so opening another can be taken back. When it is not the one on screen,
-   * because a link is, or because nothing is yet, it is the one this browser holds.
+   * because a link is, or because nothing is yet, it is the one this browser holds. `drop` clears its place in the same
+   * step. The room is closed for edits from before the copy is taken until the other film is here, so the copy is whole.
+   *
+   * Throws when it cannot be read or written. Then nothing in this browser has changed, and nothing on screen may either.
    */
-  private async setAside(): Promise<Notice["action"] | undefined> {
+  private async setAside(stale: () => boolean, instead: string, drop = false): Promise<Notice["action"] | undefined> {
     // What was changed last is written first, so nothing is lost if the other film never comes.
     await (this.keeping ? this.flush() : this.writing);
-    const { status, shared, saved } = this.state;
-    try {
-      const own = status === "ready" && !shared && saved !== "clean" ? this.snapshot() : await loadFilm("current");
-      if (!own) return undefined;
-      await saveFilm("previous", own);
-    } catch { return undefined; }
-    return { label: "Go back", run: () => void this.changing((epoch, stale) => this.goBack(epoch, stale)) };
+    const { status, shared, saved } = this.state, own = status === "ready" && !shared && saved !== "clean";
+    const put = this.writing.then(() => (stale() ? false : putAside(own ? this.snapshot() : null, drop ? "drop" : "keep")));
+    this.writing = put.then(() => {}, () => {});
+    try { return (await put) ? this.back : undefined; } catch (e) {
+      if (!(e instanceof NoStorage)) throw new NotAside(own ? `Your film could not be put aside, so ${instead}. Download the .cut to be safe, make room in this browser, then try again.` : `The film this browser keeps could not be put aside, so ${instead}. Make room in this browser, then try again.`, true);
+      if (own) throw new NotAside(`This browser keeps no films, and the one on screen would be lost, so ${instead}. Download the .cut, reload the page, then try again.`, false);
+      return undefined;
+    }
   }
   private async goBack(epoch: number, stale: () => boolean) {
-    const film = await loadFilm("previous"), next = film && (await this.restored(film, stale));
+    const { notice } = this.state;
+    let next: Opening | null | undefined;
+    try { const film = await loadFilm("previous"); next = film && (await this.restored(film, stale)); } catch {
+      if (!stale()) this.tell("The last film could not be read just now.", { ...this.back, label: "Try again" });
+      return;
+    }
     if (stale()) { next?.doc.close(); return; }
-    if (!next) return this.tell("The last film is no longer here.");
+    if (!next) { if (this.state.notice === notice) this.tell("The last film is no longer here."); return; } // or it has been said why
     const stopped = this.enter(next, epoch);
     this.set({ notice: null });
     if (stopped) this.tellOnce(stopped);
@@ -517,15 +548,13 @@ export class Room {
     try {
       // Fetch first: when that fails, the film on screen is still the one that is kept.
       next = await this.sampleFilm();
-      const back = await this.setAside();
-      if (stale()) return;
-      await (this.writing = this.writing.then(() => (stale() ? undefined : dropFilm("current"))));
-      if (stale()) return this.keep(); // someone opened another film meanwhile, and until it is here this one still counts
+      const back = await this.setAside(stale, "nothing was reset", true);
+      if (stale()) { if (this.state.saved !== "clean") this.keep(); return; } // someone opened another film meanwhile, and until it is here this one still counts
       const stopped = this.enter(next, epoch);
       next = null;
       this.tellOnce(`Back to the bundled film.${stopped && ` ${stopped}`}`, back);
       this.director!.play();
-    } catch (e) { if (!stale()) this.tell((e as Error).message); }
+    } catch (e) { if (!stale()) this.refused(e as Error, () => this.reset()); }
     finally { next?.doc.close(); }
   }
 

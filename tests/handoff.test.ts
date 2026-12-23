@@ -121,10 +121,10 @@ test("only code that ships with the app runs, however a film got here", async (t
   const swap = (doc: CutDoc, bytes: Uint8Array) => doc.db.run("UPDATE blobs SET data = ?, byte_length = ?", [bytes, bytes.length]); // the hash in the file still claims to be ours
   const own = (() => { const doc = CutDoc.open(SQL, film); try { return doc.blob([...doc.graph().assets.values()].find((a) => a.kind === "code")!.blob!)!; } finally { doc.close(); } })();
   const near = new Uint8Array(own); near[near.length - 20] ^= 1; // the right size, one bit off
-  const room = visit();
-  await room.boot();
-  assert.equal(cards(room), 1, "the bundled film keeps its live graphic");
   for (const [what, bytes] of [["another script", evil], ["a changed copy of ours", near]] as const) await t.test(what, async () => {
+    const room = visit();
+    await room.boot();
+    assert.equal(cards(room), 1, "the bundled film keeps its live graphic");
     await room.open(dropped("Foreign", filmWith("Foreign", (doc) => swap(doc, bytes))));
     assert.deepEqual([room.state.shared, cards(room)], [false, 0], "dropped");
     assert.match(room.state.notice!.text, /switched off/);
@@ -133,6 +133,8 @@ test("only code that ships with the app runs, however a film got here", async (t
     await again.boot();
     assert.deepEqual([again.state.cuts.at(-1)!.name, cards(again)], ["Foreign", 0], "brought back");
   });
+  const room = visit();
+  await room.boot();
   await room.open(dropped("Mine"));
   assert.equal(cards(room), 1, "a film with our graphic in it keeps it");
   const far = await shared(), watching = visit(`/?film=${far.id}`);
@@ -155,4 +157,135 @@ test("a page that holds a model key from an earlier version forgets it, and prop
   assert.equal(room.state.cuts.length, 4);
   await settled(room);
   assert.equal(net.calls("/api/propose") + net.calls("/api/transcribe"), 0);
+});
+
+// ---- the film that leaves is put away first, or it does not leave ----
+const firstCut = (bytes: Uint8Array) => { const doc = CutDoc.open(SQL, bytes); try { return cutsOf(doc.graph())[0].name; } finally { doc.close(); } };
+/** What this browser holds, down to the byte. */
+const held = () => (["current", "previous"] as const).map((slot) => { const f = kept(slot); return f ? `${sha256(f.bytes)} ${f.at}` : null; });
+const HOW = [["throws on the spot", "throw"], ["is taken back at the end", "abort"]] as const;
+
+test("a kept film that cannot be put aside is never written over: dropping a film on a shared page", async (t) => {
+  for (const [what, how] of HOW) for (const op of ["put previous", "get current"]) await t.test(`${op} ${what}`, async () => {
+    const far = await shared(), room = visit(`/?film=${far.id}`);
+    db.films.set("current", saved("Original"));
+    net.films = far.films;
+    await room.boot();
+    const before = held(), { doc } = room, films = open.size;
+    db.fault = (asked) => (asked === op ? how : null);
+    await room.open(dropped("Local"));
+    happen("pagehide");
+    await sleep(700); // longer than any save that could still be waiting
+    assert.deepEqual(held(), before);
+    assert.deepEqual(db.log, [], "nothing was written at all");
+    assert.ok(room.doc === doc, "the film on screen stays");
+    assert.deepEqual([room.state.shared, room.state.busy, room.state.saved, open.size], [true, false, "clean", films]);
+    assert.match(room.state.notice!.text, /could not be put aside.*not opened/);
+    // With room again, the same button does it.
+    db.fault = null;
+    room.state.notice!.action!.run();
+    await until("the film to open", () => room.state.cuts.at(-1)!.name === "Local");
+    await settled(room);
+    assert.deepEqual([lastCut(kept("current")!.bytes), lastCut(kept("previous")!.bytes), open.size], ["Local", "Original", films]);
+    await leave();
+  });
+});
+
+test("a kept film that cannot be put aside is never written over: dropping a film before anything is on screen", async (t) => {
+  for (const [what, how] of HOW) for (const link of [true, false]) await t.test(`${link ? "a shared film" : "the kept film"} is on its way, and the write ${what}`, async () => {
+    const far = await shared(), room = visit(link ? `/?film=${far.id}` : "/");
+    db.films.set("current", saved("Original"));
+    net.films = far.films;
+    const before = held();
+    db.fault = (asked) => (asked === "put previous" ? how : null);
+    const booted = room.boot(), opened = room.open(dropped("Local"));
+    await Promise.all([booted, opened]);
+    happen("pagehide");
+    await sleep(700);
+    assert.deepEqual(held(), before);
+    assert.deepEqual(db.log, []);
+    assert.match(room.state.notice!.text, /could not be put aside.*not opened/);
+    assert.deepEqual([room.state.status, room.state.busy, room.state.shared, room.state.cuts.at(-1)!.name], ["ready", false, link, link ? "Gemini Neon" : "Original"], "the page opens what it was going to open");
+    assert.equal(open.size, 1);
+    await leave();
+  });
+});
+
+test("a Reset puts the film away and clears its place in one step, or does neither", async (t) => {
+  for (const op of ["put previous", "delete current"]) for (const [what, how] of HOW) await t.test(`${op} ${what}`, async () => {
+    const room = visit();
+    await room.boot();
+    await room.open(dropped("Mine"));
+    await settled(room);
+    room.renameCut("opus", "Edited");
+    await settled(room);
+    const before = held(), { doc } = room, films = open.size;
+    db.log.length = 0;
+    db.fault = (asked) => (asked === op ? how : null);
+    await room.reset();
+    await sleep(700);
+    assert.deepEqual(held(), before);
+    assert.deepEqual(db.log, []);
+    assert.equal(localStorage.getItem("altcuts.session"), "1", "the page still knows there is a film");
+    assert.ok(room.doc === doc);
+    assert.deepEqual([room.state.cuts[0].name, room.state.saved, room.state.busy, open.size], ["Edited", "saved", false, films]);
+    assert.match(room.state.notice!.text, /could not be put aside.*Download the \.cut/);
+    db.fault = null;
+    room.renameCut("opus", "Edited again"); // and it is open for edits
+    await settled(room);
+    assert.equal(firstCut(kept("current")!.bytes), "Edited again");
+    await room.reset();
+    assert.deepEqual([kept("current"), firstCut(kept("previous")!.bytes), localStorage.getItem("altcuts.session"), open.size], [undefined, "Edited again", null, films]);
+    await leave();
+  });
+});
+
+test("an edit made while the last film is being put away is turned down, and going back finds everything that was not", async (t) => {
+  for (const [what, leaveFor] of [["another film", (r: Room) => r.open(dropped("Second"))], ["a Reset", (r: Room) => r.reset()]] as const) await t.test(what, async () => {
+    const room = visit();
+    await room.boot();
+    await room.open(dropped("Local"));
+    await settled(room);
+    room.renameCut("opus", "Before");
+    await settled(room);
+    room.set({ notice: null });
+    db.writes.hold();
+    db.heard.length = 0;
+    const left = leaveFor(room);
+    await until("the storage to be handed the film that leaves", () => db.heard.includes("put previous"));
+    room.renameCut("opus", "Last edit");
+    assert.deepEqual([room.state.cuts[0].name, room.state.saved], ["Before", "saved"], "nothing on screen says that it was taken");
+    assert.match(room.state.hud!.text, /Changing films/, "and the person is told");
+    db.writes.release();
+    await left;
+    await sleep(730);
+    assert.equal(firstCut(kept("previous")!.bytes), "Before");
+    room.state.notice!.action!.run();
+    await until("the film to be back", () => room.state.cuts.at(-1)!.name === "Local" && !room.state.busy);
+    assert.equal(room.state.cuts[0].name, "Before");
+    room.renameCut("opus", "Last edit"); // now it is taken
+    await settled(room);
+    assert.deepEqual([room.state.cuts[0].name, firstCut(kept("current")!.bytes), open.size], ["Last edit", "Last edit", 1]);
+    await leave();
+  });
+});
+
+test("a kept film that could not be read when the page opened is not lost to the first edit", async () => {
+  const room = visit();
+  db.films.set("current", saved("Original"));
+  db.fault = (asked) => (asked === "get current" ? "abort" : null);
+  await room.boot();
+  assert.deepEqual([room.state.cuts.length, room.state.sample], [3, true], "the bundled film stands in");
+  const before = held();
+  room.renameCut("opus", "Mine");
+  await until("the save to fail", () => room.state.saved === "failed");
+  assert.deepEqual(held(), before, "as long as it cannot be read, nothing is written over it");
+  db.fault = null;
+  room.renameCut("opus", "Mine too"); room.renameCut("gpt", "And this");
+  await settled(room);
+  room.renameCut("opus", "Mine three");
+  await until("the next save", () => firstCut(kept("current")!.bytes) === "Mine three");
+  assert.equal(lastCut(kept("previous")!.bytes), "Original");
+  room.state.notice!.action!.run();
+  await until("the original to be back", () => room.state.cuts.at(-1)!.name === "Original");
 });
