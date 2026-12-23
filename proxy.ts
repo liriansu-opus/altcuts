@@ -1,4 +1,4 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server.js";
 import { wantsMarkdown } from "./lib/accept.ts";
 
 /** An agent that asks for Markdown gets the guide instead of the room, at the same address. Only `/` comes through here. */

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { NextRequest } from "next/server.js";
 import * as propose from "../app/api/propose/route.ts";
 import * as transcribe from "../app/api/transcribe/route.ts";
 import * as markdown from "../app/index.md/route.ts";
@@ -11,6 +11,7 @@ import { diagnoseProposal } from "../lib/cut/assemble.ts";
 import { INSTRUCTIONS, SKILL, connect, llmsTxt } from "../lib/mcp/guide.ts";
 import { FileDriver } from "../lib/mcp/store.ts";
 import { agent, request, type Answer } from "./helpers/agent.ts";
+import { proxy } from "../proxy.ts";
 import { read, root, scratch, withFilm } from "./helpers/films.ts";
 
 const place = scratch();
@@ -37,18 +38,18 @@ test("Markdown is served to whoever asks for it by name, at the weight they give
   for (const no of [null, "", "*/*", "text/*", "text/html", "text/markdown;q=0", "text/markdown;q=0.0", "text/markdown;q=0, */*", "text/markdownx", "xtext/markdown", "text/x-markdown", "application/text/markdown", "text/html, text/markdown;q=0.5", "text/markdown;q=0.5, text/html", "text/markdown;q=0.2, */*;q=0.8", "text/markdown;q=2", "text/markdown;q=nope", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"]) assert.equal(wantsMarkdown(no), false, String(no));
 });
 
-test("the Markdown names what a cache needs by itself, and the page gets it next to what is recorded already", () => {
+test("the Markdown names what a cache needs by itself, and the proxy sends only those who ask for it there", () => {
   const { headers } = markdown.GET();
   assert.deepEqual([headers.get("content-type"), headers.get("vary"), headers.get("cache-control")], ["text/markdown; charset=utf-8", "Accept", "public, max-age=0, must-revalidate"]);
-  const dir = place(), file = `${dir}/index.meta`, script = fileURLToPath(new URL("scripts/vary.mjs", root));
-  mkdirSync(dir);
-  const after = (meta: unknown) => { writeFileSync(file, JSON.stringify(meta)); const { status } = spawnSync(process.execPath, [script, file]); return status ? null : (JSON.parse(readFileSync(file, "utf8")) as Answer); };
-  for (const [had, want] of [[{}, "Accept"], [{ vary: "RSC, Next-Url" }, "RSC, Next-Url, Accept"], [{ Vary: "RSC", vary: "accept" }, "RSC, accept"], [{ vary: "Accept-Encoding" }, "Accept-Encoding, Accept"], [{ vary: "*" }, "*"]] as const) {
-    const once = after({ headers: { "x-other": "1", ...had }, postponed: 1 });
-    assert.deepEqual(once, { headers: { "x-other": "1", vary: want }, postponed: 1 });
-    assert.deepEqual(after(once), once, "twice changes nothing more");
+  const goes = (accept?: string, method = "GET") => { const res = proxy(new NextRequest("http://localhost:3000/", { method, headers: accept === undefined ? {} : { accept } })); return res.headers.get("x-middleware-rewrite") ?? (res.headers.get("x-middleware-next") === "1" ? "page" : null); };
+  for (const method of ["GET", "HEAD"]) {
+    for (const yes of ["text/markdown", "TEXT/MARKDOWN", "text/html;q=0.9, text/markdown"]) assert.equal(goes(yes, method), "http://localhost:3000/index.md", `${method} ${yes}`);
+    for (const no of [undefined, "*/*", "text/html", "text/markdown;q=0", "text/markdownx"]) assert.equal(goes(no, method), "page", `${method} ${no}`);
   }
-  for (const odd of [{}, { headers: null }, { headers: [] }]) assert.equal(after(odd), null, "a build that records headers some other way stops here");
+});
+
+test("the build is the build of Next.js alone: what it leaves on disk differs from host to host", () => {
+  assert.equal(JSON.parse(read("package.json").toString()).scripts.build, "next build");
 });
 
 test("a branch with a ticket number in its name does not get out", () => {
