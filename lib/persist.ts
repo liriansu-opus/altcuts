@@ -68,22 +68,6 @@ export async function putAside(film: Saved | null, current: "drop" | Saved): Pro
   mark(current !== "drop");
   return found;
 }
-/**
- * Undo a `putAside` whose film never got on screen: the one it moved to `previous` is `current` again, or nothing is if
- * there was none. When `current` holds something else by now, another page put it there, and it stays.
- */
-export async function takeBack(film: Saved, found: boolean) {
-  let none = false;
-  await run("films", "readwrite", (s) => {
-    const held: IDBRequest<Saved | undefined> = s.get("current"), last: IDBRequest<Saved | undefined> = s.get("previous");
-    last.onsuccess = () => {
-      const now = held.result;
-      if (!now || now.at !== film.at || now.bytes.length !== film.bytes.length || now.bytes.some((b, i) => b !== film.bytes[i])) return;
-      if (found && last.result) s.put(last.result, "current"); else { none = true; s.delete("current"); }
-    };
-  });
-  if (none) mark(false);
-}
 export const loadTake = async (key: string) => (await run<Take | undefined>("takes", "readonly", (s) => s.get(key)).catch(() => undefined))?.blob;
 
 /** Store one take, and let go of the oldest ones beyond `keep`. */

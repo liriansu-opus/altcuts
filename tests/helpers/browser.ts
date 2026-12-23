@@ -31,7 +31,7 @@ put("indexedDB", { open: () => request((req) => {
     close() {}, createObjectStore() {},
     transaction(name: "films" | "takes", mode: string) {
       const tx: Record<string, unknown> = {}, map = db[name], jobs: (() => void)[] = [];
-      const ask = (fn: () => unknown) => { const r: Record<string, unknown> = {}; jobs.push(() => { r.result = fn(); }); return r; };
+      const ask = (fn: () => unknown) => { const r: Record<string, unknown> = {}; jobs.push(() => { r.result = fn(); call(r.onsuccess); }); return r; };
       tx.objectStore = () => ({
         get: (k: string) => ask(() => map.get(k)), getAllKeys: () => ask(() => [...map.keys()]),
         put: (v: unknown, k: string) => { const copy = structuredClone(v); return ask(() => { db.log.push(`put ${k}`); map.set(k, copy); }); },

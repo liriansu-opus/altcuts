@@ -95,10 +95,10 @@ test("a save that was waiting for the last film never lands on the next one", as
   await settled(room);
   await sleep(700);
   assert.deepEqual([lastCut(kept("current")!.bytes), lastCut(kept("previous")!.bytes)], ["Second", "First, renamed"]);
-  // Two films at once: the last one asked for is the one that opens.
+  // Two films at once: the first one asked for opens, and the other is turned down.
   await Promise.all([room.open(dropped("Third")), room.open(dropped("Fourth"))]);
   await settled(room);
-  assert.deepEqual([room.state.cuts.at(-1)!.name, lastCut(kept("current")!.bytes), open.size], ["Fourth", "Fourth", 1]);
+  assert.deepEqual([room.state.cuts.at(-1)!.name, lastCut(kept("current")!.bytes), open.size], ["Third", "Third", 1]);
 });
 
 test("only code that ships with the app runs, however a film got here", async (t) => {
@@ -233,7 +233,7 @@ test("an edit made while the last film is being put away is turned down, and goi
     db.writes.hold();
     db.heard.length = 0;
     const left = leaveFor(room);
-    await until("the storage to be handed the film that leaves", () => db.heard.includes("put previous"));
+    await until("the storage to be asked for the film that leaves", () => db.heard.includes("get current"));
     room.renameCut("opus", "Last edit");
     assert.deepEqual([room.state.cuts[0].name, room.state.saved], ["Before", "saved"], "nothing on screen says that it was taken");
     assert.match(room.state.hud!.text, /Changing films/, "and the person is told");
