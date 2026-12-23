@@ -70,7 +70,7 @@ export function newFilmFromVideo(SQL: SqlJsStatic, v: { name: string; duration: 
   ];
 
   const doc = CutDoc.create(SQL);
-  doc.edit(`New film from ${v.name}`, () => {
+  try { doc.edit(`New film from ${v.name}`, () => {
     doc.insert("film", { id: "film", root_node_id: "seq_film", width, height, fps_num: FPS[0], fps_den: FPS[1], meta: JSON.stringify({ title, [KEY.slots]: slots.map(({ switch: s, label }) => ({ switch: s, label })), [KEY.cuts]: cuts, [KEY.active]: "full" }) });
     const d = fromSec(v.duration);
     doc.insert("assets", { id: "source", kind: v.hasSound ? "av" : "video", uri: v.name, sha256: v.sha256 ?? null, width: v.width, height: v.height, fps_num: FPS[0], fps_den: FPS[1], duration_num: d[0], duration_den: d[1], meta: JSON.stringify({ title: v.name, [KEY.label]: "Source", [KEY.take]: v.take }) });
@@ -81,6 +81,6 @@ export function newFilmFromVideo(SQL: SqlJsStatic, v: { name: string; duration: 
     doc.insert("nodes", { id: "seq_film", kind: "sequence", meta: JSON.stringify({ title }) });
     slots.forEach((s, i) => doc.insert("nodes", { id: s.switch, parent_id: "seq_film", ord: i, kind: "switch", active_option: "as-shot", meta: JSON.stringify({ title: s.label, [KEY.label]: s.label }) }));
     for (const s of slots) for (const o of s.options) doc.addOption(doc.graph(), s.switch, { key: o.key, label: o.label, note: o.note, origin: "upload", slices: o.slices.filter((x) => x.out[0] / x.out[1] > x.in[0] / x.in[1]) });
-  }, { author: "altcuts" });
+  }, { author: "altcuts" }); } catch (e) { doc.close(); throw e; }
   return { doc, spoken, phrases: n };
 }

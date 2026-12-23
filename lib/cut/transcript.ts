@@ -17,23 +17,6 @@ export function linesFromWords(words: SpokenWord[]): SpokenLine[] {
   return lines;
 }
 
-/** Where to split sound for transcription: never longer than `max` seconds, and in the quietest spot near the limit. */
-export function chunksOf(peaks: Float32Array, rate: number, duration: number, max = 110): [number, number][] {
-  const out: [number, number][] = [];
-  let from = 0;
-  while (duration - from > max) {
-    let at = from + max, low = Infinity;
-    for (let i = Math.floor((from + max * 0.7) * rate); i < (from + max) * rate; i++) {
-      const v = (peaks[i - 2] ?? 0) + (peaks[i - 1] ?? 0) + (peaks[i] ?? 0) + (peaks[i + 1] ?? 0) + (peaks[i + 2] ?? 0);
-      if (v < low) { low = v; at = i / rate; }
-    }
-    out.push([from, at]);
-    from = at;
-  }
-  out.push([from, duration]);
-  return out;
-}
-
 const edges = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 /** Timed words often come without punctuation while the full text has it. Put the two together. */
 export function withPunctuation(words: SpokenWord[], text: string): SpokenWord[] {

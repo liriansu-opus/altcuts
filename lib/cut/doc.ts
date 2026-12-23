@@ -1,15 +1,15 @@
 import type { Database, SqlJsStatic } from "sql.js";
-import { segmentAt } from "./align.ts";
 import { CUTS, OLD_FILM, OPTIONS, SLOTS, TITLE } from "./bundled.ts";
-import { KEY, NS, commentsOf, cutsOf, optionNode, slotsOf } from "./meta.ts";
+import { KEY, NS, cutsOf, optionNode, slotsOf } from "./meta.ts";
 import { fromSec, r, sec, type R } from "./rational.ts";
-import { resolve, sourceLines } from "./resolve.ts";
-import { settle } from "./transcript.ts";
+import { resolve } from "./resolve.ts";
 import { APPLICATION_ID, SCHEMA_SQL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
 import type { LineRef, Slice } from "./assemble.ts";
 import type { CutEvent, CutNode, Graph, Meta, NamedCut, NodeKind, Overlay, Switches, Verdict } from "./types.ts";
 
 const HEAD = "__cutfile_head_revision_id";
+/** No film comes near this. A file that does was made to keep a page busy. */
+const ROWS_MAX = 100_000;
 const SNAPSHOT_TABLES = ["assets", "events", "nodes", "overlays", "locks"] as const;
 
 export type Row = Record<string, string | number | Uint8Array | null>;
@@ -33,23 +33,38 @@ export class CutDoc {
   readonly db: Database;
   /** The graph as last read. Reading it takes longer than everything else in a switch, so it is read once per change. */
   private known: Graph | null = null;
-  private constructor(db: Database) {
-    this.db = db;
-    db.run("PRAGMA foreign_keys = ON");
-  }
+  private constructor(db: Database) { this.db = db; }
 
+  /** Whoever opens a film closes it. SQLite lives in WebAssembly memory, which nothing cleans up by itself. */
   static open(SQL: SqlJsStatic, bytes: Uint8Array) {
     if (new TextDecoder().decode(bytes.subarray(0, 15)) !== "SQLite format 3") throw new Error("This file is not a SQLite database.");
     // sql.js adopts the array it is given and writes into it, so hand it a copy.
-    const doc = new CutDoc(new SQL.Database(new Uint8Array(bytes)));
-    const id = Number(doc.db.exec("PRAGMA application_id")[0]?.values[0]?.[0]);
-    if (id !== APPLICATION_ID) throw new Error("This SQLite file is not a .cut file (its application id is not CUT1).");
-    const version = String(doc.rows("SELECT schema_version FROM film")[0]?.schema_version);
+    return CutDoc.over(new SQL.Database(new Uint8Array(bytes)), (doc) => { doc.vet(); doc.adopt(); doc.rename(); doc.fillIn(); });
+  }
+  static create(SQL: SqlJsStatic) { return CutDoc.over(new SQL.Database(), (doc) => { doc.db.exec(SCHEMA_SQL); }); }
+  /** A film that cannot be made ready is closed on the spot, since nobody gets to hold it. */
+  private static over(db: Database, ready: (doc: CutDoc) => void) {
+    const doc = new CutDoc(db);
+    try { ready(doc); db.run("PRAGMA foreign_keys = ON"); return doc; } catch (e) { doc.close(); throw e; }
+  }
+  /** Give the memory back. Closing twice is fine, using it afterwards is not. */
+  close() { this.db.close(); }
+
+  /** Looks at the table of contents before anything is read, moved or renamed. The file cannot be written while it does. */
+  private vet() {
+    this.db.run("PRAGMA query_only = ON");
+    this.db.run("PRAGMA trusted_schema = OFF");
+    const one = (sql: string) => this.db.exec(sql)[0]?.values[0]?.[0];
+    if (Number(one("PRAGMA application_id")) !== APPLICATION_ID) throw new Error("This SQLite file is not a .cut file (its application id is not CUT1).");
+    const parts = this.rows("SELECT type, name, sql FROM sqlite_master");
+    if (parts.some((p) => p.type === "trigger" || p.type === "view" || /^\s*create\s+virtual/i.test(String(p.sql)))) throw new Error("This file holds triggers, views or virtual tables, which a .cut never has.");
+    for (const t of TABLES) {
+      if (!parts.some((p) => p.type === "table" && p.name === t)) throw new Error(`This .cut has no ${t} table.`);
+      if (Number(one(`SELECT count(*) FROM (SELECT 1 FROM ${t} LIMIT ${ROWS_MAX + 1})`)) > ROWS_MAX) throw new Error(`This .cut has more than ${ROWS_MAX} rows in ${t}.`);
+    }
+    const version = String(one("SELECT schema_version FROM film"));
     if (version !== SCHEMA_VERSION) throw new Error(`Unsupported .cut version: ${version}`);
-    doc.adopt();
-    doc.rename();
-    doc.fillIn();
-    return doc;
+    this.db.run("PRAGMA query_only = OFF");
   }
   /** Earlier builds kept the same keys under another `io.<name>.` prefix. Bring those files under this one. */
   private adopt() {
@@ -85,11 +100,6 @@ export class CutDoc {
     if (!cutsOf(g).length) patch[KEY.cuts] = [{ id: "as-saved", name: "As saved", origin: "original", switches: Object.fromEntries(plan.switches.map((s) => [s.id, s.option])) } satisfies NamedCut];
     if (Object.keys(patch).length) this.setMeta("film", g.film.id, patch);
     this.pending = [];
-  }
-  static create(SQL: SqlJsStatic) {
-    const db = new SQL.Database();
-    db.exec(SCHEMA_SQL);
-    return new CutDoc(db);
   }
 
   rows(sql: string, params: (string | number | null)[] = []): Row[] {
@@ -172,9 +182,9 @@ export class CutDoc {
       revisions: this.rows("SELECT id, parent_id, created_at, author, message, meta FROM revisions ORDER BY rowid").map((v) => ({ id: String(v.id), parent: str(v.parent_id), createdAt: String(v.created_at), author: String(v.author), message: String(v.message), meta: json(v.meta) })),
     };
   }
-  blobText(sha: string): string | null {
+  blob(sha: string): Uint8Array | null {
     const d = this.rows("SELECT data FROM blobs WHERE sha256 = ?", [sha])[0]?.data;
-    return d instanceof Uint8Array ? new TextDecoder().decode(d) : null;
+    return d instanceof Uint8Array ? d : null;
   }
   counts() {
     return TABLES.map((t) => ({ table: t, rows: Number(this.db.exec(`SELECT count(*) FROM ${t}`)[0].values[0][0]) }));
@@ -313,25 +323,5 @@ export class CutDoc {
         this.pending.push({ op: "replace", path: `/events/${e.id}/label`, value: text });
       }
     }, { author: "you" });
-  }
-  /** Replace the phrases of one take with real words. Cuts keep their times, comments move to the word they were on. */
-  applyTranscript(asset: string, said: SpokenLine[]) {
-    const g = this.graph(), old = sourceLines(g, asset), heard = [...g.events.values()].some((e) => e.asset === asset && e.meta[KEY.detected] === "silence"), lines = heard ? settle(said, old) : said, pad = (n: number) => String(n).padStart(4, "0");
-    const words = lines.flatMap((l, i) => l.words.map((w) => ({ ...w, line: `t${i + 1}` }))).map((w, i) => ({ ...w, id: `word_${asset}_${pad(i + 1)}` }));
-    if (!words.length) return;
-    this.edit(`Transcribe ${words.length} words`, () => {
-      const span = (x: { start: number; end: number }) => { const a = fromSec(x.start), b = fromSec(Math.max(x.end, x.start + 0.02)); return { in_num: a[0], in_den: a[1], out_num: b[0], out_den: b[1] }; };
-      this.write("DELETE FROM events WHERE asset_id = ? AND kind IN ('caption', 'word')", [asset]);
-      lines.forEach((l, i) => this.insert("events", { id: `line_${asset}_${pad(i + 1)}`, asset_id: asset, kind: "caption", label: l.text, ...span(l), meta: JSON.stringify({ [KEY.line]: `t${i + 1}` }) }));
-      for (const w of words) this.insert("events", { id: w.id, asset_id: asset, kind: "word", label: w.text, ...span(w), meta: JSON.stringify({ [KEY.line]: w.line }) });
-      this.pending = [{ op: "replace", path: `/events?asset_id=${asset}`, value: `${lines.length} lines, ${words.length} words` }];
-      for (const c of commentsOf(g)) {
-        const line = old.find((l) => l.id === c.line);
-        if (!line || c.at === null) continue;
-        const plan = resolve(g, c.switches), seg = segmentAt(plan, c.at), at = seg?.sound?.asset === asset ? seg.sound.in + (c.at - seg.start) * seg.sound.rate : line.start;
-        const w = words.findLast((x) => x.start <= at + 0.1) ?? words[0], pin = g.revisions.find((r) => r.id === c.id)!.meta[KEY.pin] as Meta;
-        this.setMeta("revisions", c.id, { [KEY.pin]: { ...pin, event: w.id, line: w.line, quote: w.text.replace(/[.,]+$/, "") } });
-      }
-    }, { author: "transcript" });
   }
 }

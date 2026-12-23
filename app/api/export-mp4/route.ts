@@ -8,7 +8,7 @@ import initSqlJs from "sql.js";
 import { CutDoc } from "@/lib/cut/doc.ts";
 import { mp4Args } from "@/lib/cut/mp4.ts";
 import { resolve } from "@/lib/cut/resolve.ts";
-import type { Switches } from "@/lib/cut/types.ts";
+import type { Graph, Switches } from "@/lib/cut/types.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,7 +42,9 @@ export async function POST(req: Request) {
   const clean = () => rm(dir, { recursive: true, force: true });
   try {
     const SQL = await initSqlJs();
-    const g = CutDoc.open(SQL, new Uint8Array(await cut.arrayBuffer())).graph();
+    const doc = CutDoc.open(SQL, new Uint8Array(await cut.arrayBuffer()));
+    let g: Graph;
+    try { g = doc.graph(); } finally { doc.close(); }
     const plan = resolve(g, JSON.parse(String(form.get("switches") ?? "{}")) as Switches);
     if (plan.duration > 1800) { await clean(); return fail("This export is limited to 30 minutes.", 413); }
 

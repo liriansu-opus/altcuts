@@ -139,6 +139,8 @@ writeFileSync(join(out, "film.cut.gz"), gzipSync(bytes, { level: 9 }));
 const opening = resolve(g, M.cuts[0].switches).segments.find((s) => s.picture), first = g.assets.get(opening.picture.asset).uri;
 run(FFMPEG, ["-v", "error", "-y", "-ss", String(opening.picture.in), "-i", join(out, first), "-frames:v", "1", "-q:v", "6", join(out, "poster.jpg")]);
 writeFileSync(join(out, "first.json"), `${JSON.stringify({ take: first })}\n`);
+// The only code the app will ever run out of a .cut, by the hash and size of its bytes. See lib/cut/cards.ts.
+writeFileSync(join(out, "code.json"), `${JSON.stringify(Object.fromEntries(doc.rows("SELECT data FROM blobs ORDER BY sha256").map(({ data }) => [sha(data), data.length])))}\n`);
 
 for (const cut of M.cuts) {
   const plan = resolve(g, cut.switches);
