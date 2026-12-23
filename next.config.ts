@@ -19,7 +19,7 @@ const config: NextConfig = {
       { key: "X-Frame-Options", value: "SAMEORIGIN" },
       { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
     ] },
-    // The page and the guide share this address, see proxy.ts. A cache has to tell them apart, or ask again.
+    // The page and the guide share this address, see proxy.ts. A cache has to tell them apart, or ask again. See scripts/vary.mjs as well.
     { source: "/", headers: [{ key: "Vary", value: "Accept" }, { key: "Cache-Control", value: "public, max-age=0, must-revalidate" }, { key: "Link", value: '</llms.txt>; rel="alternate"; type="text/plain"' }] },
     // The film, its takes and the WebAssembly belong together. Ask each time, and a matching ETag costs nothing.
     { source: "/samples/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }] },
