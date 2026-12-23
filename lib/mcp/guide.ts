@@ -9,7 +9,7 @@ export const SUMMARY = "altcuts keeps every version of a film in one .cut file. 
 
 export const connect = (home: string) => ({
   claude: `claude mcp add --transport http altcuts ${home}/api/mcp`,
-  plugin: "/plugin install liriansu-opus/altcuts",
+  plugin: "/plugin install altcuts --marketplace liriansu-opus/altcuts",
   codex: `codex mcp add altcuts --url ${home}/api/mcp`,
   json: `{ "mcpServers": { "altcuts": { "url": "${home}/api/mcp" } } }`,
 });

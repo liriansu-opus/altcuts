@@ -16,7 +16,7 @@ import { resolve } from "../lib/cut/resolve.ts";
 import { packCut, unpackCut } from "../lib/cut/share.ts";
 import { Puller, Watch, linkOf, openLink, pace, withoutLink } from "../lib/follow.ts";
 import { MAX_BYTES, inspectFilm, unpackFilm } from "../lib/mcp/gate.ts";
-import { INSTRUCTIONS, SKILL, llmsTxt } from "../lib/mcp/guide.ts";
+import { INSTRUCTIONS, SKILL, connect as setup, llmsTxt } from "../lib/mcp/guide.ts";
 import { Limiter, allowedOrigin, newLimits, siteOf } from "../lib/mcp/guard.ts";
 import { makeServer } from "../lib/mcp/server.ts";
 import { FileDriver, RedisDriver, WarmDriver, newFilmId, pack, pickDriver, type Driver } from "../lib/mcp/store.ts";
@@ -389,6 +389,8 @@ test("the skill is written once: file, module, instructions and pages agree", ()
   const guide = llmsTxt("https://altcuts.vercel.app"), mcp = JSON.parse(read(".mcp.json").toString()), plugin = JSON.parse(read(".claude-plugin/plugin.json").toString()), market = JSON.parse(read(".claude-plugin/marketplace.json").toString());
   for (const tool of ["create_film", "get_film", "propose_cut", "check_cut", "get_cut_guide"]) assert.ok(guide.includes(tool), tool);
   assert.ok(guide.includes(`claude mcp add --transport http altcuts ${mcp.mcpServers.altcuts.url}`));
+  const readme = read("README.md").toString();
+  for (const line of Object.values(setup("https://altcuts.vercel.app")).slice(0, 3)) assert.ok(readme.includes(line) && guide.includes(line), line);
   assert.deepEqual([plugin.name, market.plugins[0].name, market.plugins[0].source], ["altcuts", "altcuts", "./"]);
 });
 
