@@ -104,7 +104,7 @@ Choose **Inspect .cut** in the `⋯` menu to see the tables, the tree and a JSON
 
 The Proposals tab works without a model. The **Local Composer** is a set of classic editing moves that recombine lines and cameras already in the film, and the interface says so. For bets that take some thought, press **Use Claude Code** in that tab. It shows the one command that connects your own agent.
 
-The app calls no model and takes no key. `/api/propose` and `/api/transcribe`, which once did, answer `410 Gone`.
+altcuts calls no model and takes no key. `/api/propose` and `/api/transcribe`, which once did, answer `410 Gone`.
 
 ## Your own footage
 

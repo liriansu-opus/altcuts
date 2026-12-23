@@ -9,11 +9,11 @@
 //   end-*    different endings                     optional
 //   broll-*  silent shots, hung on words for you   optional
 //
-// Words come from <take>.json next to the take, or from whisper-cli when
-// WHISPER_MODEL is set, or from OpenAI when OPENAI_API_KEY is set.
+// Words come from <take>.json next to the take, or from whisper-cli on this
+// machine when WHISPER_MODEL is set. Nothing is sent anywhere.
 // Options: --title, --out (public/samples/default), --size 1920x1080, --language, --plan (write the manifest only).
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve as abs } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -71,18 +71,7 @@ async function transcript(t) {
       if (r.error || r.status) stop(`whisper-cli could not read ${t.file}: ${r.error?.message ?? r.stderr.trim().split("\n").at(-1)}`);
       answer = JSON.parse(readFileSync(`${base}.json`, "utf8"));
       rmSync(`${base}.json`);
-    } else if (process.env.OPENAI_API_KEY) {
-      if (statSync(wav).size > 25e6) stop(`${t.file} is longer than the 13 minutes OpenAI takes at once. Trim it, or use whisper-cli.`);
-      const form = new FormData();
-      form.set("file", new Blob([readFileSync(wav)], { type: "audio/wav" }), "take.wav");
-      form.set("model", process.env.OPENAI_TRANSCRIBE_MODEL || "whisper-1");
-      form.set("response_format", "verbose_json");
-      form.append("timestamp_granularities[]", "word");
-      if (opt.language !== "auto") form.set("language", opt.language);
-      const res = await fetch(`${(process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "")}/audio/transcriptions`, { method: "POST", headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}` }, body: form });
-      if (!res.ok) stop(`OpenAI answered ${res.status} for ${t.file}.`);
-      answer = await res.json();
-    } else stop(`${t.file} has no transcript. Do one of these and run the command again:\n  set WHISPER_MODEL to a whisper.cpp model file (brew install whisper-cpp)\n  set OPENAI_API_KEY\n  put ${basename(t.file, extname(t.file))}.json with word times next to the take`);
+    } else stop(`${t.file} has no transcript. Do one of these and run the command again:\n  set WHISPER_MODEL to a whisper.cpp model file (brew install whisper-cpp)\n  put ${basename(t.file, extname(t.file))}.json with word times next to the take`);
     if (Array.isArray(answer.lines)) return answer.lines;
     return settle(linesFromWords(wordsFrom(answer) ?? []), findPhrases(peaks));
   } finally { rmSync(wav, { force: true }); }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import * as propose from "../app/api/propose/route.ts";
 import * as transcribe from "../app/api/transcribe/route.ts";
@@ -78,5 +78,5 @@ test("no model key is asked for anywhere a person sets this up", () => {
   const env = read(".env.example").toString();
   assert.ok(!/ANTHROPIC|OPENAI|_API_KEY/.test(env));
   for (const line of env.split("\n").filter((l) => /^[A-Z]/.test(l))) assert.match(line, /^\w+=$/);
-  assert.ok(!/OPENAI|ANTHROPIC|AI Settings/.test(read("README.md").toString()));
+  for (const file of ["README.md", "SAMPLES.md", ...readdirSync(new URL("scripts", root)).filter((f) => f.endsWith(".mjs")).map((f) => `scripts/${f}`)]) assert.doesNotMatch(read(file).toString(), /OPENAI_|ANTHROPIC_|AI Settings|api\.openai\.com|api\.anthropic\.com/, file);
 });

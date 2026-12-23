@@ -17,7 +17,6 @@ The film you see first stars a robot drawn for this project. Yours can take its 
 3. Say where the words come from. The first one that exists is used:
    - `hook-calm.json` next to `hook-calm.mov`, in any of the forms under [Transcripts](#transcripts)
    - `whisper-cli` on your machine (`brew install whisper-cpp`), with `WHISPER_MODEL` set to a model file
-   - `OPENAI_API_KEY`, which sends the sound to OpenAI
 4. Run it. It needs [ffmpeg](https://ffmpeg.org).
 
    ```sh
