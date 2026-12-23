@@ -49,6 +49,15 @@ const shelf = (p, want) => {
 /** The option of the first slot that a cut plays. */
 const firstBar = (p) => p.tools.all(".bar").find((b) => b.ariaPressed === "true").dataset.testid;
 
+/**
+ * Why the grid keeps its answers short, and that it still does. Two videos that play on the page are enough for the browser
+ * to slow all of it down, but not every time, so the presses alone could miss it if they came back.
+ */
+const calm = (p) => {
+  const cells = p.tools.all(".cell"), videos = p.tools.all(".grid video"), seen = { cells: cells.length, playing: videos.filter((v) => !v.paused).length, onThePage: videos.filter((v) => getComputedStyle(v).visibility === "visible").length, pictured: cells.filter(p.tools.pictured).length };
+  return (seen.cells === 3 && seen.playing >= 2 && !seen.onThePage && seen.pictured === 3) || seen;
+};
+
 export const groups = [
   { name: "Stage, paused", round: async (t) => {
     await t.play(false);
@@ -111,8 +120,11 @@ export const groups = [
     await t.click("Stage tab", view(1), shown(STAGE, "the stage is on screen"));
     await t.key("Key G, grid", "g", shown(GRID, "the grid is on screen"));
     await t.key("Key S, stage", "s", shown(STAGE, "the stage is on screen"));
-    await t.do.key("g");
+    // Half a second in, all three films play. That is when a browser may slow the whole page down, so this one does not wait for full rate.
+    await t.do.key("g"); await t.pause(400);
+    await t.key("Key Space in the grid", "Space", playing(false, ".mixer"), { now: true });
     await t.play(true, GRID);
+    await t.check("Grid, playing: three pictures, and no video on the page itself", calm);
     await t.hover("Grid film, point at it to hear it", id("cell-1"), { what: "the film lights up", look: ".cell:nth-of-type(2) .cell-screen", ok: (el) => !!el?.closest(".solo") });
     await t.hover("Grid film, point at another", id("cell-0"), { what: "the film lights up", look: ".cell:nth-of-type(1) .cell-screen", ok: (el) => !!el?.closest(".solo") });
     await t.click("Grid film, click to pause", ".cell:nth-of-type(1) .cell-screen", playing(false, ".mixer"));
@@ -346,20 +358,21 @@ export const bursts = [
   { name: "Bring a line back and undo, five times", run: async (t) => { await t.raw.key("2"); await t.raw.key("t"); await t.pause(400); for (let i = 0; i < 5; i++) { await t.raw.click(".gone .link"); await t.raw.key("2"); } }, holds: (p) => p.tools.find("[data-testid=cut-2]").ariaPressed === "true" && p.tools.all(".gone").length > 0 },
   { name: "Stage and grid, ten quick swaps", run: async (t) => { await t.raw.key("1"); for (let i = 0; i < 5; i++) { await t.raw.key("g"); await t.raw.key("s"); } }, holds: (p) => !!p.tools.find(".stage .controls") && !p.tools.find(".grid") && p.tools.all(".stage .deck video").length === 4 },
   { name: "Stage and grid, ten quick swaps (playing)", run: async (t) => { await t.play(true); for (let i = 0; i < 5; i++) { await t.raw.key("g"); await t.raw.key("s"); } }, holds: (p) => !!p.tools.find(".stage .controls") && !p.tools.find(".grid") && p.tools.all(".stage .deck video").length === 4 },
-  { name: "Assemble a cut, then back to the grid at once", run: async (t) => { await t.play(false); await t.raw.key("g"); await t.pause(500); await t.do.hover("[data-testid^=use-1-]"); await t.pause(250); await t.raw.click("[data-testid^=use-1-]"); await t.do.hover(id("assemble")); await t.raw.click(id("assemble")); await t.raw.key("g"); }, holds: (p) => !p.tools.find(".stage .controls") && p.tools.all(".cell").length === 3 && p.tools.all(".cell").every((c) => [...c.querySelectorAll("video")].some((v) => v.readyState > 1 && getComputedStyle(v).visibility === "visible")) },
+  { name: "Assemble a cut, then back to the grid at once", run: async (t) => { await t.play(false); await t.raw.key("g"); await t.pause(500); await t.do.hover("[data-testid^=use-1-]"); await t.pause(250); await t.raw.click("[data-testid^=use-1-]"); await t.do.hover(id("assemble")); await t.raw.click(id("assemble")); await t.raw.key("g"); }, holds: (p) => !p.tools.find(".stage .controls") && p.tools.all(".cell").length === 3 && p.tools.all(".cell").every(p.tools.pictured) },
   { name: "Create a proposed cut, then key 2 at once", run: async (t) => { await t.raw.key("s"); await t.play(false); await t.raw.key("p"); await t.pause(400); await t.do.click(id("propose")); await t.do.hover(id("create")); await t.pause(250); await t.raw.click(id("create")); await t.raw.key("2"); }, holds: (p) => p.tools.all(".pill[aria-pressed=true]").map((x) => x.dataset.testid).join() === "cut-2" && p.tools.all(".proposal.done").length === 1 && p.tools.all(".pill").length === 5 },
 ];
 
 /**
  * The same presses with nobody waiting for a good moment. While a film plays the browser at times draws the whole page
- * at the film's own 30 frames a second, mostly in the grid and just after leaving it. These numbers are reported and not judged.
+ * at the film's own 30 frames a second. These numbers are reported and not judged. The one that used to suffer most,
+ * Space in the grid, is judged above, and does not wait either.
  */
 export const unscreened = async (t) => {
   const loose = { loose: true };
   await t.do.key("s"); await t.play(true); await t.do.key("1");
   await t.key("Key G, grid", "g", shown(GRID, "the grid is on screen"), loose);
   await t.pause(400);
-  await t.key("Key Space in the grid", "Space", playing(false, ".mixer"), loose);
+  await t.do.key("Space");
   await t.key("Key Space in the grid, again", "Space", playing(true, ".mixer"), loose);
   await t.key("Key S, stage", "s", shown(STAGE, "the stage is on screen"), loose);
   await t.key("Key 2, just after the grid", "2", pressed(pill(2)), loose);
@@ -368,7 +381,7 @@ export const unscreened = async (t) => {
 
 /** Left out on purpose. The report says so instead of staying silent. */
 export const unmeasured = [
-  "Presses while the browser draws the page at less than full rate are not judged: every press above waits for full rate first, and says how long it waited. `unscreened` holds the same kind of presses without that wait.",
+  "Presses while the browser draws the page at less than full rate are not judged, except for `Key Space in the grid`, which never waits: every other press above waits for full rate first, and says how long it waited. `unscreened` holds the same kind of presses without that wait.",
   "Cards that open while the pointer rests on a cut or a branch: they wait 130 to 450 ms by design, so that they do not flash by.",
   "The film picker under a grid film: a native select, drawn by the operating system.",
   "Native file choosers and dropping files: the menu closing is measured, the system dialog is not.",

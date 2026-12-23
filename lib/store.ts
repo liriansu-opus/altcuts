@@ -44,6 +44,8 @@ export interface State {
   fileName: string;
   sample: boolean;
   g: Graph;
+  /** Which film is open, counted. What someone was typing for one film is thrown away when the next one comes. */
+  film: number;
   /** Goes up when something was written to the file. Whoever shows the file itself draws again then. */
   version: number;
   /** The film's own live graphics, read once when it opens. Always the same list for the same film. */
@@ -88,7 +90,7 @@ const SQL = () => (sqlite ??= initSqlJs({ locateFile: () => "/sql-wasm.wasm" }))
 
 const empty: State = {
   status: "loading", started: false, arrived: 0, error: null, notice: null, saved: "clean", fileName: "film.cut", sample: true,
-  g: null as unknown as Graph, version: 0, cards: [], cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
+  g: null as unknown as Graph, film: 0, version: 0, cards: [], cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
   mode: "stage", tab: "transcript", drawer: false, playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
   proposals: [], applied: {}, composing: false, composer: null, proposalNote: null, proposalFor: null,
   env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, job: null, busy: false, inspector: false, settings: false,
@@ -214,8 +216,10 @@ export class Room {
     this.owed = false;
     this.turn++;
     this.abort?.abort();
-    const { job } = this.state, stopped = job && !job.done && job.cancel ? `${job.label} was stopped.` : "";
-    if (stopped) job!.cancel!();
+    // An export has stopped already, when the change began. What still runs was meant for the film that leaves now.
+    const { job } = this.state, stopped = [this.stopped, job && !job.done && job.cancel ? `${job.label} was stopped.` : ""].filter(Boolean).join(" ");
+    this.stopped = "";
+    job?.cancel?.();
     const g = doc.graph(), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? null, director = this.director!;
     const live = active?.switches ?? Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active ?? optionsOf(g, n.id)[0]?.optionKey ?? ""]));
     director.pause();
@@ -226,7 +230,7 @@ export class Room {
     this.slotStart = null;
     const room = saved?.room;
     this.set({
-      status: "ready", started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, cut: null, cards: [...g.assets.values()].flatMap((a) => (a.kind === "code" && a.blob ? [{ id: a.id, html: doc.blobText(a.blob) ?? "" }] : [])), saved: saved ? "saved" : "clean",
+      status: "ready", film: this.epoch, started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, cut: null, cards: [...g.assets.values()].flatMap((a) => (a.kind === "code" && a.blob ? [{ id: a.id, html: doc.blobText(a.blob) ?? "" }] : [])), saved: saved ? "saved" : "clean",
       mode: "stage", tab: (room?.tab as Tab) ?? "transcript", draft: null, commenting: false, focusComment: null, hud: null, composing: false, thumbs: new Map(),
       proposals: room?.proposals ?? [], applied: room?.applied ?? {}, composer: room?.composer ?? null, proposalNote: room?.proposalNote ?? null, proposalFor: room?.proposalFor ?? null,
     });
@@ -376,10 +380,13 @@ export class Room {
     this.then.settle(); // what was pressed before still belongs to this film
     let open!: () => void;
     this.closed = new Promise((ok) => { open = ok; });
+    this.stopExport();
     this.set({ busy: true });
     try { await painted(); await fn(); } finally {
       this.set({ busy: false });
       open();
+      // The other film never came, and the export is gone all the same.
+      if (this.stopped) { const { notice } = this.state, said = this.stopped; this.stopped = ""; if (notice) this.tell(`${notice.text} ${said}`, notice.action); else this.tellOnce(said); }
       if (this.owed) { this.owed = false; this.keep(); }
     }
   }
@@ -595,7 +602,8 @@ export class Room {
     } catch { /* private mode */ }
     this.set({ ai });
   }
-  stop() { this.abort?.abort(); }
+  /** The note goes at once. The answer may need a moment to notice, or never does, and adds nothing more either way. */
+  stop() { if (!this.abort || this.abort.signal.aborted) return; this.abort.abort(); this.set({ composing: false }); }
   async propose(intent: string, comment: Comment | null = null) {
     if (this.state.busy) return;
     this.abort?.abort();
@@ -609,8 +617,11 @@ export class Room {
       this.keep();
     };
     if (!provider) return local(null);
-    const abort = (this.abort = new AbortController());
+    const abort = (this.abort = new AbortController()), { epoch } = this;
+    /** Still the film it was asked for, still the last thing asked, and nobody pressed Stop. Looked at after every wait, before anything is written. */
+    const wanted = () => epoch === this.epoch && this.abort === abort && !abort.signal.aborted;
     const add = (line: string) => {
+      if (!wanted()) return;
       const from = line.indexOf("{"), to = line.lastIndexOf("}");
       if (from < 0 || to < from || this.state.proposals.length >= 3) return;
       try { const p = validateProposal(g, JSON.parse(line.slice(from, to + 1)), "ai", base.id); if (p) this.set({ proposals: [...this.state.proposals, p] }); } catch { /* not a finished line */ }
@@ -620,11 +631,13 @@ export class Room {
         method: "POST", signal: abort.signal, headers: { "content-type": "application/json", ...this.keyHeaders(provider) },
         body: JSON.stringify({ provider, intent, film: filmBrief(this.state.g, base.id, comment) }),
       });
+      if (!wanted()) { void res.body?.cancel().catch(() => {}); return; }
       if (!res.ok || !res.body) throw new Error((await res.json().catch(() => null))?.error ?? `The model answered ${res.status}`);
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = "";
       for (;;) {
         const { value, done } = await reader.read();
+        if (!wanted()) { void reader.cancel().catch(() => {}); return; }
         buf += value ?? "";
         const lines = buf.split("\n");
         buf = lines.pop() ?? "";
@@ -637,7 +650,7 @@ export class Room {
       this.set({ composing: false });
       this.keep();
     } catch (e) {
-      if (abort.signal.aborted) { if (this.abort === abort) this.set({ composing: false }); return; }
+      if (!wanted()) return; // whoever took over has said so
       const n = this.state.proposals.length;
       if (n) { this.set({ composing: false, proposalNote: `The answer broke off, so there ${n === 1 ? "is one bet" : `are ${n} bets`} instead of three. ${(e as Error).message}` }); this.keep(); }
       else local(`${(e as Error).message} These came from the Local Composer instead.`);
@@ -672,7 +685,8 @@ export class Room {
   }
 
   // ---- words for an upload ----
-  renameLine(asset: string, line: string, text: string) { if (text.trim() && !this.state.busy) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
+  /** `film` is the one that was open when the typing began. Two uploads give their phrases the same names, so the name alone does not tell them apart. */
+  renameLine(asset: string, line: string, text: string, film = this.epoch) { if (text.trim() && !this.state.busy && film === this.epoch) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
   /** The take that could get a transcript: it has sound, phrases, and no words yet. */
   get wordless(): string | null {
     const { g, plan } = this.state;
@@ -713,6 +727,15 @@ export class Room {
     const over = () => abort.signal.aborted, cancel = () => { if (!over()) { abort.abort(); this.set({ job: null }); } };
     return { over, cancel, show: (progress: number | null) => { if (!over()) this.set({ job: { label, progress, cancel } }); } };
   }
+  /** The export that is running, by its own way to stop it. */
+  private exporting: { label: string; cancel: () => void } | null = null;
+  /** What had to stop when the room began to change films. Said together with what came of the change. */
+  private stopped = "";
+  /** The film is leaving. Its export stops now, before anything is waited for, and the note of one that is done leaves too. */
+  private stopExport() {
+    if (this.exporting) { this.stopped = `${this.exporting.label} was stopped.`; this.exporting.cancel(); this.exporting = null; }
+    if (this.state.job?.done) { clearTimeout(this.jobTimer); this.set({ job: null }); }
+  }
   /** Something long is running and says so. A note that only tells the good news does not count. */
   private get working() { const { job } = this.state; return !!job && !job.done; }
   /**
@@ -730,22 +753,25 @@ export class Room {
   }
   /** Every export goes through here: it says what it is doing, and it never fails in silence. */
   private async out(name: string, label: string, make: (progress: (p: number | null) => void, signal: AbortSignal) => Promise<Blob | { blob: Blob; note?: string }>) {
-    const abort = new AbortController(), { cancel, show, over } = this.task(label, abort);
+    const abort = new AbortController(), { cancel, show, over } = this.task(label, abort), { epoch } = this, mine = (this.exporting = { label, cancel });
+    /** Stopped, or the film it was made of is not the open one any more. */
+    const gone = () => over() || this.state.busy || epoch !== this.epoch;
     clearTimeout(this.jobTimer);
     show(null);
     try {
       await painted(); await painted(); // the note is on screen before the work starts, and so is the menu's leaving
-      if (over()) return;
+      if (gone()) return cancel();
       const made = await make(show, abort.signal), { blob, note } = made instanceof Blob ? { blob: made, note: undefined } : made;
-      if (over()) return;
+      if (gone()) return cancel();
       if (!blob.size) throw new Error("The export came out empty.");
       save(blob, name);
+      if (gone()) return cancel();
       this.finish(name, note ? `${sizeOf(blob.size)}. ${note}` : sizeOf(blob.size));
     } catch (e) {
-      if (over()) return;
+      if (gone()) return cancel();
       cancel();
       this.tell(`${name} was not made. ${(e as Error).message}`);
-    }
+    } finally { if (this.exporting === mine) this.exporting = null; }
   }
   /** The takes an export needs, held by the export itself: the library lets go of them when another film opens. */
   private async takesFor(ids: string[], signal: AbortSignal) {

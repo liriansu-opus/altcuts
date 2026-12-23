@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CutDoc } from "../lib/cut/doc.ts";
 import { toFcpxml } from "../lib/cut/fcpxml.ts";
+import { newFilmFromVideo } from "../lib/cut/upload.ts";
 import { activeCutOf, commentsOf, cutsOf, optionsOf, slotsOf, verdictOf } from "../lib/cut/meta.ts";
 import { pressKey } from "../lib/keys.ts";
 import type { Saved } from "../lib/persist.ts";
@@ -109,6 +110,50 @@ test("a stopped export saves nothing, and leaves the next one alone", async () =
   assert.deepEqual(downloads.map((d) => d.name), ["altcuts-opus-5-6.fcpxml"]);
   assert.ok(room.state.job!.done);
 });
+test("a Reset stops the download at once, not when the other film is finally here", async () => {
+  const { room } = await openRoom();
+  key(room, "2");
+  db.writes.hold(); // the last film takes its time to be written down
+  void room.downloadCut();
+  assert.equal(room.state.job?.label, "Writing the .cut");
+  const leaving = room.reset();
+  assert.ok(room.state.busy);
+  assert.equal(room.state.job, null, "the note goes with the press");
+  await sleep(700); // more than twice as long as the export would have needed
+  assert.equal(downloads.length, 0, "no file of the film that leaves");
+  db.writes.release();
+  await leaving;
+  assert.match(room.state.notice!.text, /Back to the bundled film\. Writing the \.cut was stopped\./);
+  await sleep(400);
+  assert.equal(downloads.length, 0);
+  assert.equal(room.state.job, null);
+});
+test("the note of a finished export leaves with its film", async () => {
+  const { room } = await openRoom();
+  key(room, "2");
+  await room.downloadCut();
+  assert.ok(room.state.job?.done);
+  db.writes.hold();
+  const leaving = room.reset();
+  assert.equal(room.state.job, null);
+  db.writes.release();
+  await leaving;
+  assert.equal(room.state.job, null);
+  assert.doesNotMatch(room.state.notice!.text, /stopped/, "it was done, so nothing was stopped");
+  assert.equal(downloads.length, 1);
+});
+test("an export that was stopped for a film that never came is still spoken of", async () => {
+  const { room, sql } = await openRoom();
+  void room.downloadCut();
+  sql.fail = true;
+  await room.reset();
+  sql.fail = false;
+  assert.match(room.state.notice!.text, /no engine.*Writing the \.cut was stopped\./);
+  await sleep(400);
+  assert.equal(downloads.length, 0);
+  await room.downloadCut();
+  assert.equal(downloads.length, 1, "and the next one works");
+});
 
 // ---- one film leaves, another one comes ----
 test("while the room changes films no key and no edit gets through", async () => {
@@ -206,6 +251,77 @@ test("an answer for the last film does not reach this one", async () => {
   assert.deepEqual(room.state.proposals, []);
   assert.equal(room.state.composing, false);
   assert.equal(room.state.saved, "clean");
+});
+/** An answer that comes piece by piece, from a server that does not care whether anyone still listens. */
+function deafStream() {
+  const queue: { value?: string; done: boolean }[] = [];
+  let wake = () => {};
+  const read = async () => { while (!queue.length) await new Promise<void>((ok) => { wake = ok; }); return queue.shift()!; };
+  const push = (x: { value?: string; done: boolean }) => { queue.push(x); wake(); };
+  const body = { cancel: async () => {}, pipeThrough: () => ({ getReader: () => ({ read, cancel: async () => {} }) }) };
+  return { answer: { ok: true, status: 200, body } as unknown as Response, say: (title: string) => push({ value: `${JSON.stringify({ title, bet: "A bet.", changes: [{ switch: "sw_hook", use: "gpt" }] })}\n`, done: false }), end: () => push({ done: true }) };
+}
+test("a stream that goes on after a Reset never reaches the film that came", async () => {
+  for (const early of [0, 1]) {
+    const { room } = await openRoom(), stream = deafStream();
+    room.set({ env: { anthropic: true, openai: false } });
+    server.answer = (url, body) => (url === "/api/propose" && body ? stream.answer : null);
+    const asked = room.propose("");
+    await until("the answer has begun", () => server.calls.some((c) => c.url === "/api/propose" && c.body));
+    await sleep(10);
+    if (early) { stream.say("In time"); await until("the first bet", () => room.state.proposals.length === 1); }
+    await room.reset();
+    assert.equal(room.state.saved, "clean");
+    stream.say("Late"); stream.end();
+    await asked;
+    await sleep(900); // longer than it takes to write a film down
+    assert.deepEqual(room.state.proposals, []);
+    assert.equal(room.state.composing, false);
+    assert.equal(room.state.proposalNote, null);
+    assert.equal(room.state.saved, "clean");
+    assert.equal(db.log.at(-1), "delete current", db.log.join(", "));
+    assert.ok(!kept(), "nothing is kept");
+  }
+});
+test("a stream that was stopped, or asked again, adds nothing more", async () => {
+  const { room } = await openRoom(), first = deafStream(), second = deafStream();
+  let n = 0;
+  room.set({ env: { anthropic: true, openai: false } });
+  server.answer = (url, body) => (url === "/api/propose" && body ? [first, second][n++].answer : null);
+  const one = room.propose("");
+  await until("the first answer", () => n === 1);
+  await sleep(10);
+  room.stop();
+  assert.equal(room.state.composing, false, "Stop is heard, whatever the server does");
+  const two = room.propose("");
+  await until("the second answer", () => n === 2);
+  await sleep(10);
+  first.say("Of the first"); first.end();
+  await one;
+  assert.equal(room.state.proposals.length, 0);
+  assert.equal(room.state.composing, true, "the second one is still at it");
+  second.say("Of the second"); second.end();
+  await two;
+  assert.deepEqual(room.state.proposals.map((p) => p.title), ["Of the second"]);
+  assert.equal(room.state.composing, false);
+});
+test("a name typed for a phrase of the last film is not written into this one", async () => {
+  const { room } = await openRoom();
+  const upload = (name: string) => { const { doc } = newFilmFromVideo(SQL, { name, duration: 12, width: 1280, height: 720, hasSound: true, peaks: null, sha256: name, take: name }); return room.open([new File([doc.export() as Uint8Array<ArrayBuffer>], `${name}.cut`), new File(["a video"], name, { type: "video/mp4" })]); };
+  await upload("one.mp4");
+  const [was] = room.state.plan.lines, { film } = room.state;
+  await upload("two.mp4");
+  const [now] = room.state.plan.lines;
+  assert.deepEqual([now.asset, now.id], [was.asset, was.id], "both films call their first phrase the same");
+  assert.notEqual(room.state.film, film, "so what is being typed is thrown away with the film it belongs to");
+  await until("it is kept", () => room.state.saved === "saved");
+  const puts = db.log.length;
+  room.renameLine(was.asset, was.id, "For the first film", film);
+  assert.equal(room.state.plan.lines[0].text, now.text);
+  await sleep(900);
+  assert.equal(db.log.length, puts, "nothing was written");
+  room.renameLine(now.asset, now.id, "For this film", room.state.film);
+  assert.equal(room.state.plan.lines[0].text, "For this film");
 });
 
 // ---- what a press costs ----

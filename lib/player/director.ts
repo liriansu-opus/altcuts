@@ -32,8 +32,9 @@ export class Director {
   }
   private resync = () => { if (this.transport.playing) this.start(this.transport.now()); };
 
-  mount(i: number, main: HTMLElement, broll: HTMLElement) {
-    const p = new Player(main, broll, this.media);
+  /** `drawn` puts the pictures on a canvas, for a page with more than one film on it. See `Deck`. */
+  mount(i: number, main: HTMLElement, broll: HTMLElement, drawn = false) {
+    const p = new Player(main, broll, this.media, drawn);
     this.players[i] = p;
     return () => { p.dispose(); if (this.players[i] === p) this.players[i] = null; };
   }

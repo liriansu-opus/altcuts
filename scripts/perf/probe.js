@@ -105,7 +105,14 @@ export function probe(scratch) {
   };
 
   const clockOf = (t) => { const m = /(\d+):(\d+\.\d)/.exec(t ?? ""); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
-  const tools = { find, all: (s) => [...document.querySelectorAll(s)], clock: () => clockOf(find(".controls .time, .mixer .time")?.textContent), length: () => clockOf(find(".controls .time .dim")?.textContent) };
+  /** A canvas inside `box` that can be seen and shows a picture, not a black box. */
+  const pictured = (box) => [...box.querySelectorAll("canvas")].some((c) => {
+    if (getComputedStyle(c).visibility !== "visible") return false;
+    const g = Object.assign(document.createElement("canvas"), { width: 8, height: 8 }).getContext("2d", { willReadFrequently: true });
+    g.drawImage(c, 0, 0, 8, 8);
+    return g.getImageData(0, 0, 8, 8).data.some((v, i) => i % 4 < 3 && v > 24);
+  });
+  const tools = { pictured, find, all: (s) => [...document.querySelectorAll(s)], clock: () => clockOf(find(".controls .time, .mixer .time")?.textContent), length: () => clockOf(find(".controls .time .dim")?.textContent) };
   const frame = () => new Promise((ok) => requestAnimationFrame(ok));
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
   let current = null;
@@ -184,7 +191,11 @@ export function probe(scratch) {
     },
     /** A plain button with one line of code behind it: what this page and this machine cost before the app does anything. */
     floor(on) { find("#perf-floor")?.remove(); if (!on) return; const b = Object.assign(document.createElement("button"), { id: "perf-floor", textContent: "0" }); b.style.cssText = "position:fixed;left:2px;top:48%;width:18px;height:18px;z-index:999;color:#fff"; b.onclick = () => { b.textContent = "1"; }; document.body.append(b); },
-    mark: () => ({ events: events.length, frames: frames.length, at: performance.now() }),
-    since: (m) => { const presses = events.slice(m.events).filter((e) => !HOVER.test(e.name)); return { worstEvent: Math.max(0, ...presses.map((e) => e.duration)), slowest: presses.sort((a, b) => b.duration - a.duration).slice(0, 1).map((e) => ({ name: e.name, key: e.name.startsWith("key") ? heard.find((k) => Math.abs(k.at - e.startTime) < 2)?.key ?? null : undefined, atMs: Math.round(e.startTime - m.at), on: e.target?.closest?.("[data-testid]")?.dataset.testid ?? null, inputDelay: +(e.processingStart - e.startTime).toFixed(1), processing: +(e.processingEnd - e.processingStart).toFixed(1) }))[0] ?? null, longestFrame: Math.round(Math.max(0, ...frames.slice(m.frames).map((f) => f.duration))) }; },
+    mark: () => performance.now(),
+    /** Every press since `from`, on the clock of the presses themselves, and the longest frame since `at`. A slow press is reported late, so the order they are reported in says nothing. */
+    since: ({ from, at }) => ({
+      presses: events.filter((e) => e.startTime >= from && !HOVER.test(e.name)).map((e) => ({ name: e.name, key: e.name.startsWith("key") ? heard.find((k) => Math.abs(k.at - e.startTime) < 2)?.key ?? null : undefined, startTime: e.startTime, duration: e.duration, on: e.target?.closest?.("[data-testid]")?.dataset.testid ?? null, inputDelay: +(e.processingStart - e.startTime).toFixed(1), processing: +(e.processingEnd - e.processingStart).toFixed(1) })),
+      longestFrame: Math.round(Math.max(0, ...frames.filter((f) => f.startTime >= at).map((f) => f.duration))),
+    }),
   };
 }

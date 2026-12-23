@@ -61,7 +61,7 @@ export const Grid = memo(function Grid() {
       <div className="cells" style={{ ["--n" as string]: Math.max(2, cells.length), ["--ar" as string]: g.film.width / g.film.height }}>
         {cells.map((c, i) => (
           <article key={i} className={`cell${solo === i ? " solo" : ""}`} onMouseEnter={() => setSolo(i)} data-testid={`cell-${i}`}>
-            <div className="cell-screen" style={{ aspectRatio: g.film.width / g.film.height }} onClick={() => { if (s.audible) room.toggle(); }}><Viewport index={i} /><span className="ended">Ended</span><i ref={(el) => { heads.current[i] = el; }} /></div>
+            <div className="cell-screen" style={{ aspectRatio: g.film.width / g.film.height }} onClick={() => { if (s.audible) room.toggle(); }}><Viewport index={i} canvas /><span className="ended">Ended</span><i ref={(el) => { heads.current[i] = el; }} /></div>
             <div className="cell-name" title={c.note}>
               <Digit n={view === "cuts" ? s.cuts.findIndex((x) => x.id === c.id) + 1 : from(view, c.id)} />
               {pool.length > 3 ? <label className="pick"><select value={c.id} onChange={(e) => swap(i, e.target.value)} aria-label="Shown here">{pool.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><Icon name="chevron" size={12} /></label> : <b>{c.name}</b>}

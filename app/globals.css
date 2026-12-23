@@ -88,7 +88,7 @@ html[data-own] .boot .poster { visibility: hidden; }
 .screen.picking { cursor: crosshair; }
 .screen.picking::after { content: ""; position: absolute; inset: 0; z-index: 9; box-shadow: inset 0 0 0 1.5px var(--text); border-radius: 14px; pointer-events: none; }
 .viewport, .deck { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; }
-.deck video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.deck video, .deck canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .viewport iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; color-scheme: light; z-index: 3; }
 .hud, .hint { position: absolute; z-index: 10; padding: 7px 14px; border-radius: 99px; background: #0a0a0cb8; backdrop-filter: blur(16px); color: var(--mid); pointer-events: none; }
 .hud { left: 18px; bottom: 18px; display: flex; gap: 8px; animation: hud 3.2s both; }

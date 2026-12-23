@@ -10,7 +10,7 @@ const BRIDGE = `<script>addEventListener("message",e=>{const m=e.data;if(m&&m.al
 export const Poster = () => <img className="poster" src="/samples/default/poster.jpg" alt="" fetchPriority="high" decoding="sync" />;
 
 /** One picture: the main deck, the B-roll deck, and the film's own live graphics on top. */
-export const Viewport = memo(function Viewport({ index }: { index: number }) {
+export const Viewport = memo(function Viewport({ index, canvas = false }: { index: number; canvas?: boolean }) {
   const main = useRef<HTMLDivElement>(null), broll = useRef<HTMLDivElement>(null), frames = useRef(new Map<string, HTMLIFrameElement>()), drawn = useRef(new Map<string, string>());
   const { cards, sample, started, cut, cuts, busy } = useRoom("cards", "sample", "started", "cut", "cuts", "busy"), [drawing, setDrawing] = useState(false);
 
@@ -20,7 +20,7 @@ export const Viewport = memo(function Viewport({ index }: { index: number }) {
   useEffect(() => { const calm = setTimeout(() => setDrawing(true), 250); return () => clearTimeout(calm); }, []);
 
   useEffect(() => {
-    const d = room.director!, off = d.mount(index, main.current!, broll.current!);
+    const d = room.director!, off = d.mount(index, main.current!, broll.current!, canvas);
     d.players[index]!.onCards = (now: CardFrame[]) => {
       if (now.length) setDrawing(true);
       for (const [id, el] of frames.current) {
@@ -33,7 +33,7 @@ export const Viewport = memo(function Viewport({ index }: { index: number }) {
       }
     };
     return off;
-  }, [index]);
+  }, [index, canvas]);
 
   return (
     <div className="viewport">

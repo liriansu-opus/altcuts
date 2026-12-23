@@ -34,12 +34,14 @@ if (!Number.isInteger(runs) || runs < 1 || !(budget > 0)) { console.error("--run
 const browser = [process.env.EGO_BROWSER_BIN, ...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "ego-browser")), join(homedir(), ".local", "bin", "ego-browser")].find((p) => p && existsSync(p));
 if (!browser) { console.error("ego-browser was not found. Install ego lite, or set EGO_BROWSER_BIN."); process.exit(2); }
 
+// Everything that can stop the run before it starts is looked at here, while there is nothing to clean up yet.
+if (!args.url && !existsSync(join(root, ".next", "BUILD_ID"))) { console.error("There is no build yet. Run `npm run build` first."); process.exit(2); }
+
 /**
  * The production build, on a free port. The app has a few server routes, so this is Next's own server rather than a
  * file server. It is started without model keys, whatever this shell or an .env file says.
  */
 function build() {
-  if (!existsSync(join(root, ".next", "BUILD_ID"))) { console.error("There is no build yet. Run `npm run build` first."); process.exit(2); }
   return serve({ command: process.execPath, args: [join(root, "node_modules/next/dist/bin/next"), "start", "-H", "127.0.0.1", "-p", "0"], cwd: root, env: { ...process.env, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" } });
 }
 
@@ -98,12 +100,14 @@ const floors = of("floor").filter((f) => f.visualPaintMs != null), errors = [...
 const failed = controls.filter((c) => !c.pass), badBursts = bursts.filter((b) => !b.right || b.worstEvent > budget);
 const checks = [...Map.groupBy(of("check"), (c) => `${c.group}: ${c.name}`)].map(([name, all]) => ({ name, times: all.length, right: all.filter((c) => c.ok).length, saw: all.find((c) => !c.ok)?.saw ?? null })), wrong = checks.filter((c) => c.right < c.times);
 const models = of("model"), left = of("clean").length ? of("clean").flatMap((c) => c.left) : ["unknown, the run ended before it could look"];
+/** What came before a burst and was slow. It is not the burst's doing, and it is not kept quiet either. */
+const slowPrep = bursts.filter((b) => b.prepSlowest?.duration > budget);
 /** What the numbers rest on: how many presses the browser reported itself, and in what state the page was. */
 const samples = of("sample").filter((s) => s.visualPaintMs != null), reported = samples.filter((s) => s.event).length, held = samples.filter((s) => s.heldMs > 0);
 const observed = {
   eventTiming: { samples: samples.length, reported, missing: samples.length - reported, coverage: samples.length ? +(reported / samples.length).toFixed(4) : 0, missingIn: controls.filter((c) => c.eventTiming.missing).map((c) => ({ name: c.name, missing: c.eventTiming.missing })) },
   page: { visible: samples.filter((s) => s.page === "visible").length, hidden: samples.filter((s) => s.page !== "visible").length, answerPartlyOutOfView: samples.filter((s) => s.sight && s.sight.inView < 1).length, answerCovered: samples.filter((s) => s.sight?.covered).length },
-  fullRate: { what: "presses that waited until the browser drew at full rate again, and for how long", heldBack: held.length, ofSamples: samples.length, longestMs: Math.max(0, ...held.map((s) => s.heldMs)), frameBeforeMs: spread(samples.map((s) => s.frameBeforeMs)) },
+  fullRate: { what: "presses that waited until the browser drew at full rate again, and for how long", heldBack: held.length, neverWait: controls.filter((c) => c.raw.some((s) => s.waits === false)).map((c) => c.name), ofSamples: samples.length, longestMs: Math.max(0, ...held.map((s) => s.heldMs)), frameBeforeMs: spread(samples.map((s) => s.frameBeforeMs)) },
 };
 const loose = [...Map.groupBy(of("loose"), (s) => s.name)].map(([name, all]) => { const times = all.filter((s) => s.visualPaintMs != null).map(strict); return { name, samples: all.length, noChange: all.length - times.length, ...spread(times), overBudget: times.filter((t) => t > budget).length }; });
 const pass = whole && spaceClosed && controls.length + bursts.length > 0 && !failed.length && !badBursts.length && !wrong.length && !errors.length && !broken.length && !models.length && !left.length;
@@ -128,6 +132,7 @@ for (const c of controls) {
 }
 if (bursts.length) console.log("\nIn a hurry");
 for (const b of bursts) console.log(`${cut(b.name, 85)} ${"slowest".padStart(22)} ${n(b.worstEvent)}  ${b.right && b.worstEvent <= budget ? "PASS" : `FAIL  ${b.error ?? (b.right ? "over budget" : "ended in the wrong state")}`}`);
+for (const b of slowPrep) console.log(`NOTE  Getting ready for "${b.name}", ${-b.prepSlowest.atMs} ms before it began: ${b.prepSlowest.name} ${b.prepSlowest.key ?? b.prepSlowest.on ?? ""} took ${b.prepSlowest.duration} ms. Not counted against it.`);
 if (checks.length) console.log(`\nWhat came of it: ${checks.length - wrong.length} of ${checks.length} checks hold, looked at ${checks.reduce((n, c) => n + c.times, 0)} times`);
 for (const c of wrong) console.log(`WRONG  ${c.name}, ${c.times - c.right} of ${c.times} times. Seen: ${c.saw?.slice(0, 400)}`);
 if (loose.length) console.log("\nWithout waiting for full rate (reported, not judged)");

@@ -10,6 +10,9 @@ import { Spent } from "./spent.ts";
 
 interface Lane { el: HTMLVideoElement; asset: string | null; target: number; askedAt: number; painted: boolean; seeking: boolean }
 
+/** The longest side of the sheet, in pixels. About as large as one of several films gets, also on a fine screen. */
+const SHEET = 1280;
+
 const spent = new Spent<HTMLVideoElement>((el) => { el.removeAttribute("src"); el.load(); });
 
 export class Deck {
@@ -24,7 +27,13 @@ export class Deck {
 
   private host: HTMLElement;
   private media: MediaLibrary;
-  constructor(host: HTMLElement, media: MediaLibrary) {
+  /**
+   * With several films on the page the pictures are drawn on a canvas, and the videos behind it stay out of the page.
+   * As soon as two videos play on one page Chromium takes it for a video call and draws all of it, buttons included,
+   * at about 30 frames a second. An answer to a press then takes 65 ms, however little there is to do.
+   */
+  private sheet: CanvasRenderingContext2D | null = null;
+  constructor(host: HTMLElement, media: MediaLibrary, drawn = false) {
     this.host = host;
     this.media = media;
     const make = (): Lane => {
@@ -34,12 +43,29 @@ export class Deck {
       host.append(el);
       const lane: Lane = { el, asset: null, target: -1, askedAt: 0, painted: false, seeking: false };
       el.addEventListener("seeking", () => { lane.seeking = true; });
-      el.addEventListener("seeked", () => { lane.seeking = false; this.confirm(lane); });
-      el.addEventListener("loadeddata", () => { el.style.visibility = ""; this.confirm(lane); });
+      el.addEventListener("seeked", () => { lane.seeking = false; this.confirm(lane); this.draw(lane); });
+      el.addEventListener("loadeddata", () => { if (!this.sheet) el.style.visibility = ""; this.confirm(lane); this.draw(lane); });
       return lane;
     };
     this.lanes = [make(), make()];
+    // Without a word from the browser about each new frame there is no telling when to draw. Then the videos show themselves.
+    if (drawn && "requestVideoFrameCallback" in this.lanes[0].el) {
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("aria-hidden", "true");
+      this.sheet = canvas.getContext("2d", { alpha: false });
+      if (this.sheet) { host.append(canvas); for (const l of this.lanes) this.follow(l); }
+    }
     this.stack();
+  }
+  /** Draw every frame of a lane as it comes, for as long as the deck is there. */
+  private follow(lane: Lane) { lane.el.requestVideoFrameCallback(() => { if (!this.sheet) return; this.draw(lane); this.follow(lane); }); }
+  /** Put what the lane shows now on the sheet, when it is the one in front. */
+  private draw(lane: Lane) {
+    const { sheet } = this, { el } = lane;
+    if (!sheet || lane !== this.lanes[this.front] || el.readyState < 2 || !el.videoWidth) return;
+    const by = Math.min(1, SHEET / Math.max(el.videoWidth, el.videoHeight)), w = Math.round(el.videoWidth * by), h = Math.round(el.videoHeight * by), { canvas } = sheet;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    sheet.drawImage(el, 0, 0, w, h);
   }
 
   private confirm(lane: Lane) {
@@ -54,6 +80,7 @@ export class Deck {
   }
   private stack() {
     this.lanes.forEach((l, i) => { l.el.style.zIndex = i === this.front ? "2" : "1"; });
+    this.draw(this.lanes[this.front]);
   }
   private aim(lane: Lane, asset: string, time: number) {
     const clip = this.media.get(asset);
@@ -115,11 +142,16 @@ export class Deck {
   /** Forget everything loaded. A new film may reuse the asset ids of the last one. */
   reset() {
     for (const l of this.lanes) { l.el.pause(); l.el.removeAttribute("src"); l.el.load(); l.asset = null; l.target = -1; l.painted = false; l.seeking = false; }
+    if (this.sheet) this.sheet.canvas.width = this.sheet.canvas.width; // empties it
   }
   hold() { for (const l of this.lanes) if (!l.el.paused) l.el.pause(); }
   visible(on: boolean) { this.host.style.visibility = on ? "visible" : "hidden"; }
   /** True when `asset` is what the viewer sees, close to `time`. */
   showing(asset: string, time: number) { const f = this.lanes[this.front]; return this.ready(f, asset) && Math.abs(f.el.currentTime - time) < 0.25; }
   state() { const f = this.lanes[this.front]; return { asset: f.asset, time: f.el.currentTime, readyState: f.el.readyState, standby: this.lanes[1 - this.front].asset, standbyReady: this.lanes[1 - this.front].el.readyState }; }
-  dispose() { for (const { el } of this.lanes) { el.pause(); el.remove(); spent.add(el); } }
+  dispose() {
+    this.sheet?.canvas.remove();
+    this.sheet = null;
+    for (const { el } of this.lanes) { el.pause(); el.remove(); spent.add(el); }
+  }
 }

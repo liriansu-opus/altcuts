@@ -1,6 +1,7 @@
 /** Runs inside `ego-browser nodejs`: one background task space, real mouse and key input, one page. */
 import { appendFileSync } from "node:fs";
 import { cpus } from "node:os";
+import { split } from "./burst.js";
 import { bursts, groups, unscreened } from "./controls.js";
 import { probe } from "./probe.js";
 
@@ -103,7 +104,7 @@ export async function session({ createTaskSpace, config }) {
     };
     /**
      * The same idea before every press: not while the browser itself is drawing fewer than 55 frames a second.
-     * Every sample says how long it was held back, and `unscreened` presses without any of this.
+     * Every sample says how long it was held back. Presses marked `now` are judged without it, `unscreened` ones are only reported.
      */
     const steady = async () => {
       await page.waitForTimeout(30);
@@ -122,7 +123,9 @@ export async function session({ createTaskSpace, config }) {
       const on = input === "key" ? "keydown" : input === "hover" ? "pointerover" : "pointerdown", { what, look, ok, arg, fresh } = signal;
       let out, before = {};
       try {
-        if (!opts.loose) before = await steady();
+        // `now` is judged like any other press and does not wait, so a page that has slowed down shows it.
+        if (opts.now) before = { frameBeforeMs: +(await evaluate((p) => p.pace())).toFixed(1), heldMs: 0, waits: false };
+        else if (!opts.loose) before = await steady();
         const point = input === "click" ? await aim(opts.target, opts.at) : null;
         if (point) await page.mouse.move(point.x, point.y);
         const ready = await evaluate((p, a) => p.arm(a), { look, ok: String(ok), arg, fresh: !!fresh, on });
@@ -224,12 +227,13 @@ export async function session({ createTaskSpace, config }) {
         try {
           if (!all && b === hurry[0] && again++) { await erase(); await open(); } // each time from the same start
           // Every one of them starts on the stage, standing still, whatever the one before it left behind.
+          const from = await evaluate((p) => p.mark());
           await t.do.key("s"); await t.play(false); await t.do.key("1");
           await steady();
-          const from = await evaluate((p) => ({ ...p.mark(), saved: p.saved.length }));
+          const { at, saved } = await evaluate((p) => ({ at: p.mark(), saved: p.saved.length }));
           await b.run(t);
           await page.waitForTimeout(700);
-          const seen = await evaluate((p, m) => ({ ...p.since(m), saved: p.saved.length - m.saved }), from), right = await evaluate(b.holds, b.count ? seen[b.count] : null);
+          const { presses, ...rest } = await evaluate((p, m) => ({ ...p.since(m), saved: p.saved.length - m.saved }), { from, at, saved }), seen = { ...split(presses, at), ...rest }, right = await evaluate(b.holds, b.count ? seen[b.count] : null);
           tell({ kind: "burst", name: b.name, right, ...seen });
         } catch (e) { tell({ kind: "burst", name: b.name, right: false, error: String(e.message ?? e).split("\n")[0] }); }
         await listen();

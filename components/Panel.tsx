@@ -13,7 +13,7 @@ const TABS: [Tab, string][] = [["transcript", "Transcript"], ["proposals", "Prop
 
 /** The drawer. It stays for a moment after it closes, so it can be seen leaving. */
 export const Panel = memo(function Panel() {
-  const s = useRoom("g", "drawer", "tab"), n = openComments(s.g).length, [here, setHere] = useState(s.drawer);
+  const s = useRoom("g", "film", "drawer", "tab"), n = openComments(s.g).length, [here, setHere] = useState(s.drawer);
   useEffect(() => {
     if (s.drawer) { setHere(true); return; }
     const t = setTimeout(() => setHere(false), 260);
@@ -26,7 +26,7 @@ export const Panel = memo(function Panel() {
         {TABS.map(([id, name]) => <button key={id} role="tab" aria-selected={s.tab === id} onClick={() => room.set({ tab: id })}>{name}{id === "comments" && n > 0 && <span className="num">{n}</span>}</button>)}
         <button className="icon-btn" onClick={() => room.set({ drawer: false })} aria-label="Close" title="Esc"><Icon name="close" size={14} /></button>
       </div>
-      <div className="panel-body" key={s.tab}>{s.tab === "transcript" ? <Transcript /> : s.tab === "proposals" ? <Proposals /> : <Comments />}</div>
+      <div className="panel-body" key={s.tab}>{s.tab === "transcript" ? <Transcript key={s.film} /> : s.tab === "proposals" ? <Proposals /> : <Comments />}</div>
     </aside>
   );
 });
@@ -102,9 +102,9 @@ function Transcript() {
   );
 }
 
-/** A stretch between two pauses. It can carry any title its owner gives it. */
+/** A stretch between two pauses. It can carry any title its owner gives it. The title is for the film that was open when the field was. */
 function Phrase({ line, index }: { line: Line; index: number }) {
-  const [name, setName] = useState<string | null>(null), save = () => { if (name !== null && name.trim() && name !== line.text) room.renameLine(line.asset, line.id, name); setName(null); };
+  const [name, setName] = useState<string | null>(null), [film] = useState(() => room.state.film), save = () => { if (name !== null && name.trim() && name !== line.text) room.renameLine(line.asset, line.id, name, film); setName(null); };
   if (name !== null) return <form className="rename" onSubmit={(e) => { e.preventDefault(); save(); }}><input autoFocus value={name} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setName(null); } }} aria-label="Phrase title" data-testid="phrase-name" /></form>;
   return <><button className="word phrase" data-w={`${index}`} onClick={() => room.seek(line.start + 0.005)} onDoubleClick={() => setName(line.text)}>{line.text}<span className="num">{clock(line.start)}</span></button><button className="link rename-it" onClick={() => setName(line.text)} data-testid="rename-phrase">Rename</button></>;
 }

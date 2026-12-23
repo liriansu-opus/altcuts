@@ -17,10 +17,10 @@ export class Player {
   private brollFor: string | null = null;
   private media: MediaLibrary;
 
-  constructor(mainHost: HTMLElement, brollHost: HTMLElement, media: MediaLibrary) {
+  constructor(mainHost: HTMLElement, brollHost: HTMLElement, media: MediaLibrary, drawn = false) {
     this.media = media;
-    this.main = new Deck(mainHost, media);
-    this.broll = new Deck(brollHost, media);
+    this.main = new Deck(mainHost, media, drawn);
+    this.broll = new Deck(brollHost, media, drawn);
     this.broll.visible(false);
     this.out = audioContext().createGain();
     this.out.connect(audioContext().destination);
