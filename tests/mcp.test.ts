@@ -14,7 +14,7 @@ import { cutsOf, optionsOf } from "../lib/cut/meta.ts";
 import { gunzip, gzip, toBase64Url } from "../lib/cut/pack.ts";
 import { resolve } from "../lib/cut/resolve.ts";
 import { packCut, unpackCut } from "../lib/cut/share.ts";
-import { Puller, Watch, linkOf, openLink, pace, withoutLink } from "../lib/follow.ts";
+import { Puller, REST, Watch, linkOf, openLink, pace, withoutLink } from "../lib/follow.ts";
 import { MAX_BYTES, inspectFilm, unpackFilm } from "../lib/mcp/gate.ts";
 import { INSTRUCTIONS, SKILL, connect as setup, llmsTxt } from "../lib/mcp/guide.ts";
 import { Limiter, allowedOrigin, newLimits, siteOf } from "../lib/mcp/guard.ts";
@@ -348,6 +348,13 @@ test("following: links, pace, and only newer versions", async (t) => {
   assert.equal(asked, 1, "coming back wakes it");
   w.stop(); asked = 0; w.wake(); await run(10_000);
   assert.equal(asked, 0);
+  let misses = 0;
+  const gone = new Watch(async () => ({ changed: false, wait: ++misses >= 3 ? REST : 0 }), () => true);
+  gone.wake(); await run(60_000);
+  assert.equal(misses, 3, "a film that is gone is not asked for all day");
+  gone.wake(); await run(60_000);
+  assert.equal(misses, 4);
+  gone.stop();
 });
 
 test("a link opens on its newest cut, and falls back to the cut in the link when the server forgot the film", async () => {

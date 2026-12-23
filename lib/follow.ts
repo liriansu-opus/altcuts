@@ -24,6 +24,9 @@ const MIN = 60_000;
 /** How long to wait before asking again, by how long nothing has changed. Null means stop until the person is back. */
 export const pace = (quiet: number) => (quiet < 2 * MIN ? 2000 : quiet < 30 * MIN ? 5000 : null);
 
+/** Said instead of a time to wait: stop asking until the person comes back. */
+export const REST = Infinity;
+
 export interface Pulled { bytes: Uint8Array; version: number }
 type Get = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -71,7 +74,7 @@ export class Watch {
     this.busy = false;
     if (changed) this.quietSince = Date.now();
     const next = pace(Date.now() - this.quietSince);
-    this.plan(next === null ? null : Math.max(next, wait));
+    this.plan(next === null || wait === REST ? null : Math.max(next, wait));
   }
 }
 
@@ -96,15 +99,17 @@ export async function openLink(link: Link, { sql, sample, show, tell }: Screen):
   }
   const reload = () => location.reload(); // another link was pasted into this tab, and only its last part differs
   addEventListener("hashchange", reload);
-  // Without a film there is nothing to ask for. With a cut to show meanwhile, the film may still come back.
-  const watch = puller && (first?.next || link.cut || first?.status !== 404) ? new Watch(async () => {
-    const { next, wait } = await puller.pull();
+  // A film the server has forgotten rarely comes back, so after a few misses the page only asks when someone returns to it.
+  let misses = first?.status === 404 ? 3 : 0;
+  const watch = puller ? new Watch(async () => {
+    const { status, next, wait } = await puller.pull();
+    misses = status === 404 ? misses + 1 : 0;
     if (next) await show(CutDoc.open(sql, next.bytes), false);
-    return { changed: !!next, wait };
+    return { changed: !!next, wait: misses >= 3 ? REST : wait };
   }, () => document.visibilityState === "visible") : null;
   const seen = () => (document.visibilityState === "visible" ? watch?.wake() : watch?.sleep());
   document.addEventListener("visibilitychange", seen);
   addEventListener("focus", seen);
-  watch?.wake();
+  if (!misses) watch?.wake();
   return () => { watch?.stop(); removeEventListener("hashchange", reload); document.removeEventListener("visibilitychange", seen); removeEventListener("focus", seen); };
 }
