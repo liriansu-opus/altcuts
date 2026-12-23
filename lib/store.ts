@@ -5,6 +5,7 @@ import { useRef, useSyncExternalStore } from "react";
 import { Later, painted } from "./after-paint.ts";
 import { clock, findSame, quote, type Landing } from "./cut/align.ts";
 import { applyProposal, validateProposal, type Proposal } from "./cut/assemble.ts";
+import { codeLayers } from "./cut/cards.ts";
 import { composeLocally, filmBrief } from "./cut/composer.ts";
 import { CutDoc } from "./cut/doc.ts";
 import { toFcpxml } from "./cut/fcpxml.ts";
@@ -14,6 +15,7 @@ import type { Comment, Graph, NamedCut, Plan, Switches, Verdict } from "./cut/ty
 import { newFilmFromVideo } from "./cut/upload.ts";
 import { save, sizeOf, zip } from "./download.ts";
 import type { Mp4Request } from "./export/mp4-browser.ts";
+import { linkOf, openLink, withoutLink, type Link } from "./follow.ts";
 import { dropFilm, keyOf, loadFilm, loadTake, saveFilm, saveTake, type Saved } from "./persist.ts";
 import { Director } from "./player/director.ts";
 import { MediaLibrary, PLAYABLE, get, makeClip, type Clip, type Source } from "./player/media.ts";
@@ -43,6 +45,8 @@ export interface State {
   saved: "clean" | "saving" | "saved" | "failed";
   fileName: string;
   sample: boolean;
+  /** Came through a link. It can be watched and switched, but it is not edited, not kept here, and runs no code of its own. */
+  shared: boolean;
   g: Graph;
   /** Which film is open, counted. What someone was typing for one film is thrown away when the next one comes. */
   film: number;
@@ -89,7 +93,7 @@ let sqlite: Promise<SqlJsStatic> | null = null;
 const SQL = () => (sqlite ??= initSqlJs({ locateFile: () => "/sql-wasm.wasm" }));
 
 const empty: State = {
-  status: "loading", started: false, arrived: 0, error: null, notice: null, saved: "clean", fileName: "film.cut", sample: true,
+  status: "loading", started: false, arrived: 0, error: null, notice: null, saved: "clean", fileName: "film.cut", sample: true, shared: false,
   g: null as unknown as Graph, film: 0, version: 0, cards: [], cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
   mode: "stage", tab: "transcript", drawer: false, playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
   proposals: [], applied: {}, composing: false, composer: null, proposalNote: null, proposalFor: null,
@@ -110,7 +114,7 @@ const bundledFilm = () => (bundle ??= get(`${SAMPLE}film.cut.gz`).then(async (re
   return new Uint8Array(await (a === 0x1f && b === 0x8b ? new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))) : file).arrayBuffer());
 }).catch((e) => { bundle = null; throw e; }));
 
-interface Opening { doc: CutDoc; sources: Map<string, Source>; takes?: Record<string, string>; sample: boolean; clips?: Clip[]; saved?: Saved }
+interface Opening { doc: CutDoc; sources: Map<string, Source>; takes?: Record<string, string>; sample: boolean; shared?: boolean; clips?: Clip[]; saved?: Saved }
 /** Everything an export is made of, as it was at the moment of the press. */
 interface Shot { g: Graph; plan: Plan; live: Switches; sample: boolean; title: string; project: string; stem: string; fileName: string; ready: string | null; bytes: Uint8Array<ArrayBuffer> | null }
 
@@ -168,12 +172,42 @@ export class Room {
       if (kept) { const ai = JSON.parse(kept) as AiConfig; if (ai.accounts) this.set({ ai }); }
     } catch { /* private mode */ }
     try {
-      const saved = await quiet(loadFilm("current"), 2500, undefined);
-      this.enter((saved && (await this.restored(saved))) ?? (await this.sampleFilm()));
+      const link = linkOf(location), saved = link ? undefined : await quiet(loadFilm("current"), 2500, undefined);
+      if (link) await this.openShared(link);
+      else this.enter((saved && (await this.restored(saved))) ?? (await this.sampleFilm()));
       this.director.play();
     } catch (e) { this.set({ status: "error", error: (e as Error).message }); }
     void fetch("/api/propose").then((r) => r.json()).then((env) => this.set({ env })).catch(() => {});
     void fetch("/api/export-mp4").then((r) => r.json()).then((x) => this.set({ ffmpeg: !!x.ffmpeg })).catch(() => {});
+  }
+  // ---- a film that came through a link, see follow.ts ----
+  private unfollow: (() => void) | null = null;
+  private async openShared(link: Link) {
+    this.unfollow = await openLink(link, {
+      sql: await this.tools.sql(), sample: bundledFilm, tell: (text) => this.tell(text),
+      show: async (doc, fresh) => {
+        if (fresh) { const { sources } = await this.locate(doc.graph()); this.enter({ doc, sources, sample: true, shared: true }); return; }
+        if (!this.state.shared) return;
+        const had = new Set(this.state.cuts.map((c) => c.id));
+        this.then.settle();
+        this.later.settle(); // what is still owed was meant for the version that leaves
+        this.file = doc;
+        this.refresh();
+        const cut = this.state.cuts.findLast((c) => !had.has(c.id));
+        if (!cut) return;
+        this.setMode("stage");
+        this.playCut(cut);
+        this.director!.play();
+        this.say(`${cut.name} just arrived`, `press ${this.state.cuts.length}`);
+        void this.addThumbs();
+      },
+    });
+    if (!this.state.shared) this.unfollow(); // something else was opened meanwhile
+  }
+  /** True, with a word to the person, when the open film is only here to be watched. */
+  private watching() {
+    if (this.state.shared) this.tell("This film is shared for watching. To change it, export the .cut and open that.");
+    return this.state.shared;
   }
   private async sampleFilm(): Promise<Opening> {
     const [sql, bytes] = await Promise.all([this.tools.sql(), bundledFilm()]), doc = CutDoc.open(sql, bytes), { sources } = await this.locate(doc.graph());
@@ -207,7 +241,8 @@ export class Room {
   }
 
   /** From here on the room belongs to another film. Returns what had to stop for that, to be said out loud. */
-  private enter({ doc, sources, takes = {}, sample, clips, saved }: Opening) {
+  private enter({ doc, sources, takes = {}, sample, shared = false, clips, saved }: Opening) {
+    if (!shared && this.state.shared) { this.unfollow?.(); history.replaceState(null, "", withoutLink(location.href)); }
     this.then.settle();
     this.later.settle(); // the last film gets what was still owed to it
     this.epoch++;
@@ -230,7 +265,7 @@ export class Room {
     this.slotStart = null;
     const room = saved?.room;
     this.set({
-      status: "ready", film: this.epoch, started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, cut: null, cards: [...g.assets.values()].flatMap((a) => (a.kind === "code" && a.blob ? [{ id: a.id, html: doc.blobText(a.blob) ?? "" }] : [])), saved: saved ? "saved" : "clean",
+      status: "ready", film: this.epoch, started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, shared, cut: null, cards: codeLayers(doc, g, shared), saved: saved ? "saved" : "clean",
       mode: "stage", tab: (room?.tab as Tab) ?? "transcript", draft: null, commenting: false, focusComment: null, hud: null, composing: false, thumbs: new Map(),
       proposals: room?.proposals ?? [], applied: room?.applied ?? {}, composer: room?.composer ?? null, proposalNote: room?.proposalNote ?? null, proposalFor: room?.proposalFor ?? null,
     });
@@ -333,6 +368,7 @@ export class Room {
   }
   /** Something changed. Write it soon, and at most about twice a second. */
   keep() {
+    if (this.state.shared) return; // what is kept here is the person's own film
     if (this.state.saved !== "saving") this.set({ saved: "saving" });
     if (this.state.busy) { this.owed = true; return; }
     if (this.keeping) return;
@@ -358,6 +394,7 @@ export class Room {
   private async setAside(): Promise<Notice["action"] | undefined> {
     // What was changed last is written first, so nothing is lost if the other film never comes.
     await (this.keeping ? this.flush() : this.writing);
+    if (this.state.shared) { const own = await loadFilm("current"); if (!own) return undefined; await saveFilm("previous", own); return { label: "Go back", run: () => void this.changing(() => this.goBack()) }; }
     if (this.state.status !== "ready" || this.state.saved === "clean") return undefined;
     try { await saveFilm("previous", this.snapshot()); } catch { return undefined; }
     return { label: "Go back", run: () => void this.changing(() => this.goBack()) };
@@ -498,6 +535,7 @@ export class Room {
     const { g, cuts, live } = this.state, used = new Set(cuts.map((c) => c.name));
     const hit = cuts.find((c) => same(c.switches, switches));
     if (hit) { this.playCut(hit); return hit; }
+    if (this.watching()) return;
     let title = name ?? "Assembled";
     for (let i = 2; used.has(title); i++) title = `${name ?? "Assembled"} ${i}`;
     const bet = slotsOf(g).map((s) => `${s.label}: ${optionLabel(g, s.switch, switches[s.switch])}`).join(", ");
@@ -511,12 +549,12 @@ export class Room {
   }
   /** `film` is the one that was open when the typing began. Two films may well have a cut by the same id. */
   renameCut(id: string, name: string, film = this.epoch) {
-    if (name.trim() && !this.state.busy && film === this.epoch) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
+    if (name.trim() && !this.state.busy && film === this.epoch && !this.watching()) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
   }
-  removeCut(id: string) { if (this.state.busy) return; this.doc.removeCut(id); this.edited(); }
+  removeCut(id: string) { if (this.state.busy || this.watching()) return; this.doc.removeCut(id); this.edited(); }
 
   verdict(sw: string, key: string, tag: Verdict | null, reason = "") {
-    if (this.state.busy) return;
+    if (this.state.busy || this.watching()) return;
     const { g, live } = this.state, label = optionLabel(g, sw, key);
     this.doc.setVerdict(sw, key, tag, reason);
     this.edited();
@@ -556,6 +594,7 @@ export class Room {
 
   // ---- comments ----
   startComment(on = !this.state.commenting) {
+    if (on && this.watching()) return;
     if (on && this.state.mode !== "stage") this.setMode("stage");
     this.set({ commenting: on, draft: null });
   }
@@ -576,7 +615,7 @@ export class Room {
       this.edited();
     });
   }
-  resolveComment(id: string, done: boolean) { if (this.state.busy) return; this.doc.setCommentResolved(id, done); this.edited(); }
+  resolveComment(id: string, done: boolean) { if (this.state.busy || this.watching()) return; this.doc.setCommentResolved(id, done); this.edited(); }
   jumpToComment(c: Comment) {
     const place = placeOf(this.state.plan, c);
     this.set({ focusComment: c.id, mode: "stage" });
@@ -606,7 +645,7 @@ export class Room {
   /** The note goes at once. The answer may need a moment to notice, or never does, and adds nothing more either way. */
   stop() { if (!this.abort || this.abort.signal.aborted) return; this.abort.abort(); this.set({ composing: false }); }
   async propose(intent: string, comment: Comment | null = null) {
-    if (this.state.busy) return;
+    if (this.state.busy || this.watching()) return;
     this.abort?.abort();
     const { g, cut, cuts, live } = this.state, provider = this.liveProvider;
     // Proposals build on a named cut, so an unsaved mix is kept first.
@@ -658,7 +697,7 @@ export class Room {
     }
   }
   accept(p: Proposal) {
-    if (this.state.busy || this.state.applied[p.id] === "") return; // on its way
+    if (this.state.busy || this.watching() || this.state.applied[p.id] === "") return; // on its way
     this.setMode("stage");
     // The card says so first. The cut is built one frame later.
     this.set({ applied: { ...this.state.applied, [p.id]: "" } });
@@ -687,7 +726,7 @@ export class Room {
 
   // ---- words for an upload ----
   /** `film` is the one that was open when the typing began. Two uploads give their phrases the same names, so the name alone does not tell them apart. */
-  renameLine(asset: string, line: string, text: string, film = this.epoch) { if (text.trim() && !this.state.busy && film === this.epoch) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
+  renameLine(asset: string, line: string, text: string, film = this.epoch) { if (text.trim() && !this.state.busy && film === this.epoch && !this.watching()) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
   /** The take that could get a transcript: it has sound, phrases, and no words yet. */
   get wordless(): string | null {
     const { g, plan } = this.state;
@@ -696,7 +735,7 @@ export class Room {
   }
   async transcribe() {
     const asset = this.wordless, sound = asset && this.media.get(asset);
-    if (!asset || this.state.busy || this.working) return;
+    if (!asset || this.state.busy || this.working || this.watching()) return;
     if (!sound || !sound.sound || !sound.peaks) return this.tell("The sound of this take is not in memory, so it cannot be transcribed.");
     const abort = new AbortController(), { cancel, show, over } = this.task("Writing down the words", abort);
     show(0);

@@ -1,0 +1,18 @@
+{
+  "name": "altcuts",
+  "version": "0.1.0",
+  "description": "Make alternate cuts of a film and watch them play. Every version stays alive in one .cut file.",
+  "author": {
+    "name": "altcuts",
+    "url": "https://github.com/liriansu-opus/altcuts"
+  },
+  "homepage": "https://altcuts.vercel.app",
+  "repository": "https://github.com/liriansu-opus/altcuts",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "editing",
+    "mcp",
+    "cutfile"
+  ]
+}

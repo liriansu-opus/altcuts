@@ -102,7 +102,7 @@ export function applyProposal(doc: CutDoc, p: Proposal): NamedCut {
       if ("use" in c) switches[c.switch] = c.use;
       else {
         const key = freeKey(g, c.switch, c.build.label);
-        doc.addOption(g, c.switch, { key, label: c.build.label, note: c.build.note, origin: p.origin, slices: toSlices(g, c.build.lines) });
+        doc.addOption(g, c.switch, { key, label: c.build.label, note: c.build.note, origin: p.origin, slices: toSlices(g, c.build.lines), recipe: c.build.lines });
         switches[c.switch] = key;
       }
     }
@@ -110,26 +110,62 @@ export function applyProposal(doc: CutDoc, p: Proposal): NamedCut {
   }, { author: p.origin === "ai" ? "ai" : "local-composer" });
 }
 
-/** Check a proposal against what was really filmed. Returns null when nothing usable is left. */
-export function validateProposal(g: Graph, raw: unknown, origin: Proposal["origin"], base: string): Proposal | null {
-  const p = raw as { title?: unknown; bet?: unknown; changes?: unknown };
-  if (typeof p?.title !== "string" || typeof p.bet !== "string" || !Array.isArray(p.changes)) return null;
-  const inv = inventory(g), seen = new Set<string>(), changes: Change[] = [];
-  for (const c of p.changes as Record<string, unknown>[]) {
-    const sw = String(c?.switch ?? "");
-    if (!slotsOf(g).some((s) => s.switch === sw) || seen.has(sw)) continue;
-    if (typeof c.use === "string" && optionNode(g, sw, c.use)) changes.push({ switch: sw, use: c.use });
-    else if (c.build && typeof c.build === "object") {
-      const b = c.build as { label?: unknown; note?: unknown; lines?: unknown };
-      const lines = (Array.isArray(b.lines) ? b.lines : []).flatMap((l: LineRef): LineRef[] => {
-        const src = inv.find((x) => x.sound === l?.sound && x.line === l?.line);
-        return src ? [{ sound: src.sound, line: src.line, picture: src.setups.some((s) => s.picture === l.picture) ? l.picture : undefined }] : [];
+/** What is usable in a proposal, and everything that is wrong with it, in words a writer can act on. */
+export interface Diagnosis { proposal: Proposal | null; problems: string[] }
+
+const some = (all: string[], n = 12) => (all.length > n ? `${all.slice(0, n).join(", ")} and ${all.length - n} more` : all.join(", ") || "none");
+
+/**
+ * Check a proposal against what was really filmed. `proposal` holds the parts that can be built, or null when there
+ * are none. `problems` names every part that cannot, with the ids that would have worked.
+ */
+export function diagnoseProposal(g: Graph, raw: unknown, origin: Proposal["origin"], base: string): Diagnosis {
+  const p = raw as { title?: unknown; bet?: unknown; changes?: unknown }, problems: string[] = [];
+  if (typeof p?.title !== "string") problems.push("title: a short name is needed.");
+  if (typeof p?.bet !== "string") problems.push("bet: one sentence is needed that says what this cut gambles on.");
+  if (!Array.isArray(p?.changes)) problems.push("changes: a list is needed.");
+  if (typeof p?.title !== "string" || typeof p.bet !== "string" || !Array.isArray(p.changes)) return { proposal: null, problems };
+  if (!cutsOf(g).some((c) => c.id === base)) problems.push(`base: there is no cut "${base}". Cuts: ${some(cutsOf(g).map((c) => c.id))}.`);
+  if (!p.changes.length) problems.push("changes: at least one change is needed.");
+  const inv = inventory(g), slots = slotsOf(g), seen = new Set<string>(), changes: Change[] = [], end = 1 / sec(g.film.fps);
+  for (const [i, c] of (p.changes as Record<string, unknown>[]).entries()) {
+    const at = `changes[${i}]`, sw = String(c?.switch ?? "");
+    if (!slots.some((s) => s.switch === sw)) { problems.push(`${at}.switch: there is no switch "${sw}". Switches: ${some(slots.map((s) => s.switch))}.`); continue; }
+    if (seen.has(sw)) { problems.push(`${at}.switch: "${sw}" is changed twice. Use one change per switch.`); continue; }
+    const wants = typeof c.use === "string", builds = !!c.build && typeof c.build === "object";
+    if (wants && builds) problems.push(`${at}: give either "use" or "build", not both.`);
+    if (wants && optionNode(g, sw, c.use as string)) changes.push({ switch: sw, use: c.use as string });
+    else if (builds) {
+      const b = c.build as { label?: unknown; note?: unknown; lines?: unknown }, asked = Array.isArray(b.lines) ? (b.lines as LineRef[]) : [];
+      const lines = asked.flatMap((l, k): LineRef[] => {
+        const src = inv.find((x) => x.sound === l?.sound && x.line === l?.line), where = `${at}.build.lines[${k}]`;
+        if (!src) {
+          const sounds = [...new Set(inv.map((x) => x.sound))], own = inv.filter((x) => x.sound === l?.sound).map((x) => x.line);
+          problems.push(own.length ? `${where}.line: no line "${l.line}" was filmed in "${l.sound}". Its lines: ${some(own)}.` : `${where}.sound: there is no sound "${l?.sound ?? ""}". Sounds: ${some(sounds)}.`);
+          return [];
+        }
+        const covered = src.setups.some((s) => s.picture === l.picture);
+        if (l.picture != null && !covered) problems.push(`${where}.picture: "${l.picture}" does not cover ${src.sound}/${src.line}. Pictures: ${some(src.setups.map((s) => s.picture))}.`);
+        return [{ sound: src.sound, line: src.line, picture: covered ? l.picture : undefined }];
       });
+      if (!asked.length) problems.push(`${at}.build.lines: at least one filmed line is needed.`);
+      if (lines.length > 12) problems.push(`${at}.build.lines: ${lines.length} lines is too many. Twelve is the most one option can hold.`);
       if (!lines.length || lines.length > 12) continue;
+      const slices = toSlices(g, lines);
+      if (!slices.length) problems.push(`${at}.build.lines: these lines have no length.`);
+      for (const s of slices) for (const id of new Set([s.sound, s.picture])) {
+        const long = g.assets.get(id)?.duration;
+        if (s.in[0] < 0 || (long && sec(s.out) > sec(long) + end)) problems.push(`${at}.build: ${sec(s.in).toFixed(2)}s to ${sec(s.out).toFixed(2)}s is outside "${id}"${long ? `, which is ${sec(long).toFixed(2)}s long` : ""}.`);
+      }
       changes.push({ switch: sw, build: { label: String(b.label ?? p.title).slice(0, 32), note: b.note ? String(b.note).slice(0, 160) : undefined, lines } });
-    } else continue;
+    } else {
+      problems.push(wants ? `${at}.use: "${sw}" has no option "${c.use}". Options: ${some((g.children.get(sw) ?? []).map((o) => o.optionKey ?? o.id))}.` : `${at}: give "use" with an option key, or "build" with filmed lines.`);
+      continue;
+    }
     seen.add(sw);
   }
-  if (!changes.length) return null;
-  return { id: Math.random().toString(36).slice(2, 10), title: p.title.slice(0, 40), bet: p.bet.slice(0, 220), base, changes, origin };
+  if (!changes.length) return { proposal: null, problems };
+  return { proposal: { id: Math.random().toString(36).slice(2, 10), title: p.title.slice(0, 40), bet: p.bet.slice(0, 220), base, changes, origin }, problems };
 }
+/** The forgiving check: keep what can be built and drop the rest. Returns null when nothing usable is left. */
+export const validateProposal = (g: Graph, raw: unknown, origin: Proposal["origin"], base: string): Proposal | null => diagnoseProposal(g, raw, origin, base).proposal;

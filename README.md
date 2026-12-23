@@ -23,6 +23,45 @@ Editing software makes you choose. You pick one take and the others go quiet. He
 - **Close the tab.** Every change is kept in this browser, video included, and it is all there when you come back. **Reset** returns to the bundled film, and you can take that back too.
 - **Leave with real files, and come back with them.** `.cut`, FCPXML for Final Cut Pro and DaVinci Resolve, and MP4. **Open .cut** in the `⋯` menu, or drop one on the window, brings back every branch, cut, comment and verdict.
 
+## Let your own agent cut it
+
+altcuts has two parts: an MCP server that writes cuts, and the Editor that plays them. The thinking happens in the coding agent you already use. There is no key in this repository, none to set up, and nothing to sign in to.
+
+In a terminal, then start a new Claude Code session:
+
+```sh
+claude mcp add --transport http altcuts https://altcuts.vercel.app/api/mcp
+```
+
+Or inside a session, which brings the skill along:
+
+```
+/plugin install altcuts --marketplace liriansu-opus/altcuts
+```
+
+Codex: `codex mcp add altcuts --url https://altcuts.vercel.app/api/mcp`. Any other client that speaks Streamable HTTP takes the same address.
+
+Then say what you want:
+
+> Use altcuts to make three different cuts of the film, and give me the link.
+
+Open the link and leave it open. Each new cut appears and plays within about three seconds.
+
+| Tool | Does |
+| --- | --- |
+| `create_film` | Starts a session from the bundled film |
+| `get_film` | Slots, options, every filmed line, and the cuts so far |
+| `propose_cut` | Adds one cut. Nothing that exists is changed, and mistakes come back as a list of what to fix |
+| `check_cut` | Length, segments, transcript and warnings |
+| `get_cut_guide` | How to write a good cut |
+
+- **The Editor link is read-only.** It holds a share id. Only the film id, which stays with your agent, can add cuts.
+- **The permalink needs no server.** It holds the cut itself, a few hundred characters after `#p=`, and does not expire.
+- **A film from a link runs no code.** Live graphics are pages of script inside a `.cut`, so they are switched off there. It is never saved over your own film either.
+- **No video is uploaded, and no address is fetched.** Agents work with the bundled footage for now.
+
+[/llms.txt](https://altcuts.vercel.app/llms.txt) is the guide for agents and [/skill.md](https://altcuts.vercel.app/skill.md) is the craft. Both come from [`skills/altcuts/SKILL.md`](skills/altcuts/SKILL.md).
+
 ## Run it
 
 ```sh
@@ -61,15 +100,11 @@ sqlite3 altcuts.cut "select id, active_option from nodes where kind = 'switch'"
 
 Choose **Inspect .cut** in the `⋯` menu to see the tables, the tree and a JSON Patch log of each edit.
 
-## Live AI, if you want it
+## Proposals in the room
 
-Without a key, proposals come from the **Local Composer**: a set of classic editing moves that recombine lines and cameras already in the film. It is not a model, and the interface says so.
+The Proposals tab works without a model. The **Local Composer** is a set of classic editing moves that recombine lines and cameras already in the film, and the interface says so.
 
-For live proposals, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` on the server (see `.env.example`), or add your own key in **AI Settings**, with a base URL and a model name if you use another provider that speaks the same API. A key added in the browser stays in that tab unless you tick "Remember in this browser". It goes to this app's own server with each request, is used once, and is never stored, logged or written to the `.cut`. The model receives the transcript and the structure of the film. It never receives video.
-
-When a model fails, the panel says why and the Local Composer steps in.
-
-If you put your own key on a public deployment, anyone who can open the page can spend it.
+If you would rather have a model answer in that tab, you can add a key of your own in **AI Settings**. It stays in that tab unless you tick "Remember in this browser". It goes through this app's server to the provider you name with each request, is used once, and is never stored, logged or written to the `.cut`. The model receives the transcript and the structure of the film. It never receives video.
 
 ## Your own footage
 
@@ -89,14 +124,16 @@ The three bundled cuts download as finished files. Any other cut is rendered in 
 
 ## Deploy to Vercel
 
-Import the repository and deploy. There is nothing to configure. Everything works there, MP4 export included, because the browser does the rendering.
+Import the repository and deploy. There is nothing you have to configure. Everything works there, MP4 export included, because the browser does the rendering.
 
 | Variable | Does |
 | --- | --- |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | Live proposals and transcripts for every visitor, on your bill. Leave them out and visitors use their own keys or the Local Composer. |
-| `NEXT_PUBLIC_SITE_URL` | The address in link previews, if it is not the production domain. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Keeps the films agents make for seven days, shared by every server. Recommended once other people use it. |
+| `NEXT_PUBLIC_SITE_URL` | The address in links and previews, if it is not the production domain. |
 
-`.env.example` lists the rest.
+Without a database, films live in the memory of one server instance. A session can then end early, and the agent is told to start a new one. Permalinks are not affected.
+
+The endpoint is made to stay inside a free plan. Each address gets 240 requests and 30 new cuts a minute per instance, a page that is not looked at asks for nothing, and one that is asks every two seconds, then every five, and stops after half an hour without news. An unchanged film is an empty `304`. For a public deployment, add a rate limit rule for `/api/mcp` in the Vercel Firewall as well, since blocked requests never reach the app.
 
 ## How switching stays seamless
 
@@ -110,9 +147,21 @@ npm test
 npm run build
 npm run sample          # rebuild the bundled film from its takes
 npm run takes -- <dir>  # build a film from a folder of your own takes
+npm run skill           # after editing SKILL.md
 npm run check:public    # look for keys and private paths before you push
 npm run perf:editor     # time every control, after a build
 ```
+
+To try the whole loop on your machine, run `npm run dev` and point a throwaway Claude Code session at it. None of this touches your own settings:
+
+```sh
+echo '{"mcpServers":{"altcuts":{"type":"http","url":"http://localhost:3000/api/mcp"}}}' > /tmp/altcuts-mcp.json
+claude -p "Use altcuts to make one shorter cut. Give me both links." \
+  --mcp-config /tmp/altcuts-mcp.json --strict-mcp-config --setting-sources project \
+  --no-session-persistence --allowedTools "mcp__altcuts__*"
+```
+
+Films are kept in your temporary directory. `npm test` covers the rest: five cuts written at once from five processes, forged origins, limits, damaged files and links. The Redis tests run when `redis-server` is installed.
 
 ### Timing every control
 
@@ -143,8 +192,11 @@ The last lines give the time an empty page takes to answer on that machine, sinc
 | `lib/cut` | The `.cut` file: schema, resolving, aligning, proposals, FCPXML, MP4 |
 | `lib/player` | Clock, decks and sound |
 | `lib/export` | MP4 in the browser |
+| `lib/mcp` | The MCP server: tools, stores, limits, and what agents can read |
+| `lib/follow.ts` | Opening a link and watching a film change |
 | `lib/persist.ts` | Keeping the film in this browser |
 | `components` | The interface |
+| `skills`, `.claude-plugin` | The skill and the Claude Code plugin |
 | `samples` | Source of the bundled film |
 | `scripts/perf` | What `perf:editor` presses, and how it times it |
 

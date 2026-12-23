@@ -6,7 +6,7 @@ import { fromSec, r, sec, type R } from "./rational.ts";
 import { resolve, sourceLines } from "./resolve.ts";
 import { settle } from "./transcript.ts";
 import { APPLICATION_ID, SCHEMA_SQL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
-import type { Slice } from "./assemble.ts";
+import type { LineRef, Slice } from "./assemble.ts";
 import type { CutEvent, CutNode, Graph, Meta, NamedCut, NodeKind, Overlay, Switches, Verdict } from "./types.ts";
 
 const HEAD = "__cutfile_head_revision_id";
@@ -219,10 +219,10 @@ export class CutDoc {
   }
 
   /** Add an option to a switch. Existing options are never touched. */
-  addOption(g: Graph, sw: string, o: { key: string; label: string; note?: string; origin: string; slices: Slice[] }) {
+  addOption(g: Graph, sw: string, o: { key: string; label: string; note?: string; origin: string; slices: Slice[]; recipe?: LineRef[] }) {
     if (optionNode(g, sw, o.key)) throw new Error(`Option '${o.key}' already exists`);
     const id = `${sw}__${o.key}`;
-    const meta = JSON.stringify({ title: o.label, [KEY.label]: o.label, [KEY.note]: o.note, [KEY.origin]: o.origin });
+    const meta = JSON.stringify({ title: o.label, [KEY.label]: o.label, [KEY.note]: o.note, [KEY.origin]: o.origin, [KEY.recipe]: o.recipe });
     const ord = (g.children.get(sw) ?? []).reduce((m, n) => Math.max(m, n.ord), -1) + 1;
     const beats: string[] = [];
     const beat = (s: Slice, at: { id: string; parent_id: string; ord: number; option_key?: string; meta?: string }) => {

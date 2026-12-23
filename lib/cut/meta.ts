@@ -16,6 +16,7 @@ export const KEY = {
   sound: `${NS}sound`,
   detected: `${NS}detected`,
   take: `${NS}take`,
+  recipe: `${NS}recipe`,
 } as const;
 
 const get = <T>(meta: Record<string, unknown>, key: string, fallback: T): T => (meta[key] as T | undefined) ?? fallback;

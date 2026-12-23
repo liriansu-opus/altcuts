@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "altcuts": {
+      "type": "http",
+      "url": "https://altcuts.vercel.app/api/mcp"
+    }
+  }
+}
