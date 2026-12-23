@@ -13,9 +13,9 @@ You do the thinking. altcuts has no model and needs no API key.
 
 1. `create_film` starts a session from the bundled film. Keep `filmId` to yourself, since it grants the right to write. Give the person `editorUrl` right away. That page is read-only and follows along.
 2. `get_film` lists the slots, the options in each, every filmed line, and the cuts so far.
-3. `propose_cut` adds one cut. The open Editor plays it within about three seconds.
+3. `propose_cut` adds one cut. An Editor tab that someone is looking at picks it up in two or three seconds.
 4. If the answer has `problems`, fix exactly those and call again. Nothing was written.
-5. Finish by giving the person `editorUrl` and `permalinkUrl`, copied character for character. The permalink holds the cut itself and never expires.
+5. Finish by giving the person `editorUrl` and `permalinkUrl`, copied character for character. The permalink holds the cut itself and needs no server. If it is `null`, the cut was still written: give `editorUrl` alone and do not propose it again.
 
 For several versions, call `propose_cut` once for each. Make each one a different bet, not a different length.
 
@@ -36,8 +36,8 @@ Slots you leave out stay as they are in the base. A line may come from any slot.
 
 - Use only ids that `get_film` returned. Do not invent lines, times or cameras.
 - A `picture` must be listed under that same line. Leave it out to get the default camera.
-- At most one change per slot, and at most twelve lines per option.
-- `title`: three words or fewer, not used yet. `bet`: one concrete sentence under 110 characters.
+- One to four changes, at most one per slot, and one to twelve lines per option.
+- Limits in characters: `title` 40, `bet` 220, `label` 32, `note` 160. Longer is refused.
 - Do not send times. Cuts land on frames and keep natural pauses by themselves.
 
 ## What makes a cut good
@@ -46,11 +46,12 @@ Slots you leave out stay as they are in the base. A line may come from any slot.
 - Do not say a line twice unless the repetition is the bet. If the hook uses a line from Proof, change Proof as well.
 - Open on the strongest line. The first three seconds decide everything.
 - Change the camera when two lines from one take are joined. It hides the cut.
-- Shorter is not a bet. Say what the viewer gains.
+- Shorter is not a bet. Say what the viewer gains, in one concrete sentence. Under 110 characters reads best.
+- Give each cut a title of its own, three words or fewer. A repeated title or line is only a warning, so look at `warnings`.
 
 ## Check and repair
 
-- `check_cut` gives the length, every segment, the transcript and any warnings.
+- `check_cut` gives the length, every segment, the transcript and any warnings. It takes any cut, the bundled ones too, and the newest by default.
 - `version_conflict` means someone wrote first. Call `get_film`, look at what is new, and propose again. Leave out `expectedVersion` to have this handled for you.
 - An unknown film has expired. Call `create_film` and send the same proposal again.
-- Films last seven days after the last change.
+- `kept` in the answer of `create_film` says how long this film lasts: seven days after the last change where the server has a database or a disk of its own, and otherwise only as long as one server instance runs.

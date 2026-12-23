@@ -1,18 +1,12 @@
 /** Everything an agent can read about altcuts. The craft comes from SKILL.md, the rest is how to connect. */
+import { connect } from "./connect.ts";
 import { SKILL } from "./skill.generated.ts";
 
-export { SKILL };
+export { SKILL, connect };
 /** SKILL.md without its front matter. Clients cut server instructions off at 4,096 characters, so it has to fit. */
 export const INSTRUCTIONS = SKILL.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
 
 export const SUMMARY = "altcuts keeps every version of a film in one .cut file. Your own coding agent makes the cuts over MCP, and this page plays them. There is no key to set up and nothing to sign in to.";
-
-export const connect = (home: string) => ({
-  claude: `claude mcp add --transport http altcuts ${home}/api/mcp`,
-  plugin: "/plugin install altcuts --marketplace liriansu-opus/altcuts",
-  codex: `codex mcp add altcuts --url ${home}/api/mcp`,
-  json: `{ "mcpServers": { "altcuts": { "url": "${home}/api/mcp" } } }`,
-});
 
 export function llmsTxt(home: string) {
   const c = connect(home);
@@ -54,7 +48,7 @@ ${c.json}
 
 "Use altcuts to make three different cuts of the film, and give me the link."
 
-The answer holds an Editor link. Keep it open: each new cut appears and plays within about three seconds.
+The answer holds an Editor link. Keep it open and in view: a new cut appears in two or three seconds. A tab in the background asks for nothing and catches up when someone returns to it.
 
 ## Tools
 
@@ -66,9 +60,10 @@ The answer holds an Editor link. Keep it open: each new cut appears and plays wi
 
 ## Good to know
 
-- You bring the model. altcuts never calls one for these tools, and never asks for a key.
+- You bring the model. altcuts never calls one, and never asks for a key.
 - No video is uploaded and no address is fetched. Films here are made from the bundled footage.
-- Films are kept for up to seven days. A permalink holds the cut itself and does not expire.
+- With a database behind the server, a film is kept for seven days after its last change and every instance can follow it. Without one, it lives in one server instance and may be gone at any time. The \`kept\` field of create_film says which.
+- A permalink holds the cut itself and works either way. It is tied to the bundled film it was made from.
 
 ## More
 

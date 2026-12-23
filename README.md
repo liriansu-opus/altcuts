@@ -45,19 +45,19 @@ Then say what you want:
 
 > Use altcuts to make three different cuts of the film, and give me the link.
 
-Open the link and leave it open. Each new cut appears and plays within about three seconds.
+Open the link and leave it in view. A new cut appears in two or three seconds, and plays if the film is playing. After two quiet minutes the page asks every five seconds, and after half an hour it rests until you come back. A tab in the background asks for nothing.
 
 | Tool | Does |
 | --- | --- |
 | `create_film` | Starts a session from the bundled film |
 | `get_film` | Slots, options, every filmed line, and the cuts so far |
 | `propose_cut` | Adds one cut. Nothing that exists is changed, and mistakes come back as a list of what to fix |
-| `check_cut` | Length, segments, transcript and warnings |
+| `check_cut` | Length, segments, transcript and warnings, for any cut |
 | `get_cut_guide` | How to write a good cut |
 
 - **The Editor link is read-only.** It holds a share id. Only the film id, which stays with your agent, can add cuts.
-- **The permalink needs no server.** It holds the cut itself, a few hundred characters after `#p=`, and does not expire.
-- **A film from a link runs no code.** Live graphics are pages of script inside a `.cut`, so they are switched off there. It is never saved over your own film either.
+- **The permalink needs no server.** It holds the cut itself, a few hundred characters after `#p=`. It also names the bundled film it was made from and what was playing, so after a release with other footage it says so, and never plays something else.
+- **A film from a link runs no code.** Live graphics are pages of script inside a `.cut`, so they are switched off there. A film you open yourself runs only the graphics that ship with altcuts, compared byte for byte. A shared film is never saved over your own either.
 - **No video is uploaded, and no address is fetched.** Agents work with the bundled footage for now.
 
 [/llms.txt](https://altcuts.vercel.app/llms.txt) is the guide for agents and [/skill.md](https://altcuts.vercel.app/skill.md) is the craft. Both come from [`skills/altcuts/SKILL.md`](skills/altcuts/SKILL.md).
@@ -69,7 +69,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. Node 22 or newer. Nothing else is needed.
+Open http://localhost:3000. Node 22.13 or newer. Nothing else is needed.
 
 altcuts is at its best on a desktop screen, 1280 pixels wide or more. It works on a phone too.
 
@@ -102,13 +102,13 @@ Choose **Inspect .cut** in the `⋯` menu to see the tables, the tree and a JSON
 
 ## Proposals in the room
 
-The Proposals tab works without a model. The **Local Composer** is a set of classic editing moves that recombine lines and cameras already in the film, and the interface says so.
+The Proposals tab works without a model. The **Local Composer** is a set of classic editing moves that recombine lines and cameras already in the film, and the interface says so. For bets that take some thought, press **Use Claude Code** in that tab. It shows the one command that connects your own agent.
 
-If you would rather have a model answer in that tab, you can add a key of your own in **AI Settings**. It stays in that tab unless you tick "Remember in this browser". It goes through this app's server to the provider you name with each request, is used once, and is never stored, logged or written to the `.cut`. The model receives the transcript and the structure of the film. It never receives video.
+The app calls no model and takes no key. `/api/propose` and `/api/transcribe`, which once did, answer `410 Gone`.
 
 ## Your own footage
 
-Drop a video on the window: MP4, MOV or WebM, wide or tall. altcuts listens for the pauses, finds the phrases and starts you off with three cuts. Give any phrase a title by double-clicking it. With an OpenAI key, **Write down every word** turns the phrases into a word-level transcript. Only the sound is sent for that, and comments move onto the word they were about.
+Drop a video on the window: MP4, MOV or WebM, wide or tall. altcuts listens for the pauses, finds the phrases and starts you off with three cuts. Give any phrase a title by double-clicking it.
 
 To replace the bundled film with several takes of your own, put them in a folder and run one command:
 
@@ -128,12 +128,20 @@ Import the repository and deploy. There is nothing you have to configure. Everyt
 
 | Variable | Does |
 | --- | --- |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Keeps the films agents make for seven days, shared by every server. Recommended once other people use it. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Keeps the films agents make for seven days after the last change, shared by every server. Recommended once other people use it. |
 | `NEXT_PUBLIC_SITE_URL` | The address in links and previews, if it is not the production domain. |
 
-Without a database, films live in the memory of one server instance. A session can then end early, and the agent is told to start a new one. Permalinks are not affected.
+What following a film can promise depends on those two:
 
-The endpoint is made to stay inside a free plan. Each address gets 240 requests and 30 new cuts a minute per instance, a page that is not looked at asks for nothing, and one that is asks every two seconds, then every five, and stops after half an hour without news. An unchanged film is an empty `304`. For a public deployment, add a rate limit rule for `/api/mcp` in the Vercel Firewall as well, since blocked requests never reach the app.
+| | With Upstash Redis | Without a database |
+| --- | --- | --- |
+| Who can follow | Every server instance reads the same film | Only the instance that made the film has it, so it is best effort |
+| How long | Seven days after the last change | Until that instance goes, which can be minutes |
+| `#p=` permalinks | Work | Work |
+
+When a film is gone the agent is told to start a new one, and whoever opens its link is told as well.
+
+The endpoint is made to stay inside a free plan. Each address gets 240 requests and 30 new cuts a minute per instance. An unchanged film is an empty `304`, and a page that is told to wait waits. For a public deployment, add a rate limit rule for `/api/mcp` in the Vercel Firewall as well, since blocked requests never reach the app.
 
 ## How switching stays seamless
 
@@ -161,7 +169,7 @@ claude -p "Use altcuts to make one shorter cut. Give me both links." \
   --no-session-persistence --allowedTools "mcp__altcuts__*"
 ```
 
-Films are kept in your temporary directory. `npm test` covers the rest: five cuts written at once from five processes, forged origins, limits, damaged files and links. The Redis tests run when `redis-server` is installed.
+Films are kept in one SQLite file in your temporary directory. `npm test` covers the rest: cuts written at once from several processes, forged origins, limits, damaged files and links, and the real room with a slow network. The Redis tests run when `redis-server` is installed.
 
 ### Timing every control
 
@@ -180,7 +188,7 @@ How soon a control answers and whether it then did what it said are two separate
 - keys pressed in a hurry end in the right place
 - every check holds
 - no page reported an error, including the pages the script has already left
-- no request for a paid model was made. The script starts its own server without keys and blocks those requests, so `--url` is safe with a site that has them
+- no request for a paid model was made. This app has none, and the script blocks such requests, so `--url` is safe with an older copy that does
 - nothing the run created is left: its saved film, its keys, its browser space and its server
 
 The report also says what the numbers rest on: how many presses Event Timing reported and how many it missed, whether the page was visible, and how long presses were held back. The script waits for the browser to draw at full rate before each press, because while a film plays the browser at times draws the whole page at the film's 30 frames a second. `Key Space in the grid` is judged without that wait, half a second after three films begin to play. Chromium takes two or more playing videos on a page for a video call and slows the page down to about 30 frames a second, so the grid draws its films on canvases and keeps the videos hidden. A check of its own makes sure that it still does. The report has more presses without the wait under `unscreened`; they are not judged. A slow press from before a burst is listed as `prepSlowest` and does not count against the burst. What the script does not cover is listed under `unmeasured`.
@@ -194,7 +202,8 @@ The last lines give the time an empty page takes to answer on that machine, sinc
 | `lib/export` | MP4 in the browser |
 | `lib/mcp` | The MCP server: tools, stores, limits, and what agents can read |
 | `lib/follow.ts` | Opening a link and watching a film change |
-| `lib/persist.ts` | Keeping the film in this browser |
+| `lib/store.ts`, `lib/persist.ts` | The room, and keeping its film in this browser |
+| `proxy.ts`, `lib/accept.ts` | Markdown at `/` for agents that ask for it |
 | `components` | The interface |
 | `skills`, `.claude-plugin` | The skill and the Claude Code plugin |
 | `samples` | Source of the bundled film |
