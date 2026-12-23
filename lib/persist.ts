@@ -10,7 +10,7 @@ export interface Saved {
   media: Record<string, string>;
   log: LogEntry[];
   time: number;
-  room: { tab: string; proposals: Proposal[]; applied: Record<string, string>; composer: string | null; proposalNote: string | null; proposalFor: string | null };
+  room: { tab: string; proposals: Proposal[]; applied: Record<string, string>; proposalNote: string | null; proposalFor: string | null };
   at: number;
 }
 export type Slot = "current" | "previous";

@@ -165,10 +165,8 @@ export const groups = [
     await t.key("Key T, transcript", "t", opened(DRAWER));
     await t.click("Drawer, close button", ".panel .tabs .icon-btn", gone(DRAWER, "the drawer slides out"), LEAVE);
     await t.key("Key P, proposals", "p", opened(DRAWER));
-    await t.click("AI Settings, open", ".who > .link", shown(id("ai-settings")));
-    await t.click("AI Settings, other provider", "[role=radio]:nth-child(2)", { what: "the provider is chosen", look: "[role=radio]:nth-child(2)", ok: (el) => el?.ariaChecked === "true" });
-    await t.click("AI Settings, remember box", ".settings input[type=checkbox]", { what: "the box is ticked", look: ".settings input[type=checkbox]", ok: (el) => el?.checked });
-    await t.click("AI Settings, cancel", ".settings .card-row .btn:last-child", gone(id("ai-settings")));
+    await t.click("Use Claude Code, open", id("agent"), shown(id("agent-setup")));
+    await t.click("Use Claude Code, close", id("agent"), gone(id("agent-setup")));
     await t.key("Key Esc, close the drawer", "Escape", gone(DRAWER, "the drawer slides out"), LEAVE);
   } },
   { name: "Comments", round: async (t) => {
@@ -340,8 +338,6 @@ export const groups = [
     await t.key("Phrase, save the name", "Enter", gone(FIELD));
     await t.click("Phrase, click to jump", "[data-w='1']", { what: "the phrase is marked", look: "[data-w='1']", ok: (el) => el?.classList.contains("now") });
     await t.do.click("[data-w='0']");
-    await t.click("Add a key to get every word", id("transcribe-key"), selected(tab(2)));
-    await t.do.click(".settings .card-row .btn:last-child"); await t.do.click(tab(1), undefined, LINE);
   } },
 ];
 
@@ -385,7 +381,7 @@ export const unmeasured = [
   "Cards that open while the pointer rests on a cut or a branch: they wait 130 to 450 ms by design, so that they do not flash by.",
   "The film picker under a grid film: a native select, drawn by the operating system.",
   "Native file choosers and dropping files: the menu closing is measured, the system dialog is not.",
-  "Writing down words and live proposals: somebody would pay for them. The page is told that the server has no key, and any request for a model is refused and fails the run. The Local Composer answers instead, behind the same buttons.",
+  "Films that come through a link: something else has to change them while the page looks on. A request for a paid model is refused all the same, and fails the run.",
   "Errors inside a live graphic: each one is a page of its own, closed off from this one.",
   "Try again, on the page that shows when nothing could be loaded: it reloads the page.",
 ];

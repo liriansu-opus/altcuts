@@ -18,7 +18,7 @@ export function AgentNote() {
         <li>Codex: <code>{c.codex}</code></li>
         <li>Cursor and others: <code>{c.json}</code></li>
       </ul>
-      <p>Then call create_film, give the person the editorUrl it returns, read the film with get_film, and add cuts with propose_cut. Each new cut plays in the open Editor within about three seconds.</p>
+      <p>Then call create_film, give the person the editorUrl it returns, read the film with get_film, and add cuts with propose_cut. A new cut reaches an Editor tab that is in view in two or three seconds.</p>
       <p>Full guide: <a href="/llms.txt" tabIndex={-1}>{home}/llms.txt</a>. How to write a cut: <a href="/skill.md" tabIndex={-1}>{home}/skill.md</a>.</p>
     </aside>
   );

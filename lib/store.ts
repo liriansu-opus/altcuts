@@ -4,11 +4,12 @@ import initSqlJs, { type SqlJsStatic } from "sql.js";
 import { useRef, useSyncExternalStore } from "react";
 import { Later, painted } from "./after-paint.ts";
 import { clock, findSame, quote, type Landing } from "./cut/align.ts";
-import { applyProposal, validateProposal, type Proposal } from "./cut/assemble.ts";
+import { applyProposal, type Proposal } from "./cut/assemble.ts";
 import { codeLayers } from "./cut/cards.ts";
-import { composeLocally, filmBrief } from "./cut/composer.ts";
+import { composeLocally } from "./cut/composer.ts";
 import { CutDoc } from "./cut/doc.ts";
 import { toFcpxml } from "./cut/fcpxml.ts";
+import { gunzip, zipped } from "./cut/pack.ts";
 import { KEY, activeCutOf, commentsOf, cutsOf, optionLabel, optionsOf, slotsOf, verdictOf } from "./cut/meta.ts";
 import { resolve } from "./cut/resolve.ts";
 import type { Comment, Graph, NamedCut, Plan, Switches, Verdict } from "./cut/types.ts";
@@ -24,11 +25,7 @@ import { grabThumbs } from "./player/thumbs.ts";
 
 export type Mode = "stage" | "grid";
 export type Tab = "transcript" | "proposals" | "comments";
-export type Provider = "anthropic" | "openai";
 export interface Hud { id: number; text: string; strong?: string }
-/** One entry per provider. `base` and `model` are optional and only ever travel with the person's own key. */
-export interface AiAccount { key: string; base?: string; model?: string }
-export interface AiConfig { provider: Provider; accounts: Partial<Record<Provider, AiAccount>>; remember: boolean }
 /** One live graphic: the asset, and the page that draws it. */
 export interface Card { id: string; html: string }
 export interface Notice { text: string; action?: { label: string; run: () => void } }
@@ -52,7 +49,7 @@ export interface State {
   film: number;
   /** Goes up when something was written to the file. Whoever shows the file itself draws again then. */
   version: number;
-  /** The film's own live graphics, read once when it opens. Always the same list for the same film. */
+  /** The live graphics that may run, read once when the film opens, see codeLayers. Always the same list for the same film. */
   cards: Card[];
   cuts: NamedCut[];
   plans: Map<string, Plan>;
@@ -73,22 +70,18 @@ export interface State {
   focusComment: string | null;
   proposals: Proposal[];
   applied: Record<string, string>;
-  composing: boolean;
-  composer: string | null;
   proposalNote: string | null;
   proposalFor: string | null;
-  env: Record<Provider, boolean>;
-  ai: AiConfig | null;
   ffmpeg: boolean;
   job: Job | null;
   /** The room is changing films. Says so at once, long before the other film is here. */
   busy: boolean;
   inspector: boolean;
-  settings: boolean;
 }
 
 const SAMPLE = "/samples/default/";
-const AI_STORE = "altcuts.ai";
+/** The most a dropped .cut may weigh. It holds a tree and its history, never the takes. */
+const CUT_MAX = 64 * 1024 * 1024;
 let sqlite: Promise<SqlJsStatic> | null = null;
 const SQL = () => (sqlite ??= initSqlJs({ locateFile: () => "/sql-wasm.wasm" }));
 
@@ -96,8 +89,8 @@ const empty: State = {
   status: "loading", started: false, arrived: 0, error: null, notice: null, saved: "clean", fileName: "film.cut", sample: true, shared: false,
   g: null as unknown as Graph, film: 0, version: 0, cards: [], cuts: [], plans: new Map(), live: {}, cut: null, plan: null as unknown as Plan, thumbs: new Map(),
   mode: "stage", tab: "transcript", drawer: false, playing: false, audible: false, muted: false, hud: null, commenting: false, draft: null, focusComment: null,
-  proposals: [], applied: {}, composing: false, composer: null, proposalNote: null, proposalFor: null,
-  env: { anthropic: false, openai: false }, ai: null, ffmpeg: false, job: null, busy: false, inspector: false, settings: false,
+  proposals: [], applied: {}, proposalNote: null, proposalFor: null,
+  ffmpeg: false, job: null, busy: false, inspector: false,
 };
 /** File names keep the letters of any language. */
 const fileSlug = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "film";
@@ -109,9 +102,8 @@ const assetsOf = (p: Plan) => [...p.segments.flatMap((s) => [s.picture?.asset, s
 let bundle: Promise<Uint8Array> | null = null;
 const bundledFilm = () => (bundle ??= get(`${SAMPLE}film.cut.gz`).then(async (res) => {
   if (!res.ok) throw new Error("The bundled film could not be loaded.");
-  const file = await res.blob(), [a, b] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
-  // Some hosts unpack .gz on the way out, so look at the bytes instead of the name.
-  return new Uint8Array(await (a === 0x1f && b === 0x8b ? new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))) : file).arrayBuffer());
+  const file = new Uint8Array(await res.arrayBuffer());
+  return zipped(file) ? gunzip(file, CUT_MAX) : file; // some hosts unpack .gz on the way out, so look at the bytes instead of the name
 }).catch((e) => { bundle = null; throw e; }));
 
 interface Opening { doc: CutDoc; sources: Map<string, Source>; takes?: Record<string, string>; sample: boolean; shared?: boolean; clips?: Clip[]; saved?: Saved }
@@ -121,24 +113,39 @@ interface Shot { g: Graph; plan: Plan; live: Switches; sample: boolean; title: s
 /** The two heavy things the room is handed rather than makes: the database engine, and the renderer nobody loads before they export. */
 interface Tools { sql: () => Promise<SqlJsStatic>; render: (job: Mp4Request) => Promise<{ blob: Blob; skipped: number }> }
 
+/** What a film that came through a link does not take. Playing a mix that is already a cut is fine, and so is putting the pin away. */
+const EDITS = ["renameCut", "removeCut", "verdict", "resolveComment", "propose", "accept", "renameLine", "startComment", "saveDraft", "keepMix", "reset"] as const;
+
 export class Room {
   private tools: Tools;
-  constructor(tools: Partial<Tools> = {}) { this.tools = { sql: SQL, render: async (job) => (await import("./export/mp4-browser.ts")).renderMp4(job), ...tools }; }
+  constructor(tools: Partial<Tools> = {}) {
+    this.tools = { sql: SQL, render: async (job) => (await import("./export/mp4-browser.ts")).renderMp4(job), ...tools };
+    lookOnly<Room>(this, [...EDITS], (name, args) => {
+      const { shared, cuts, live, commenting } = this.state;
+      if (!shared || (name === "startComment" && !(args[0] ?? !commenting)) || (name === "keepMix" && cuts.some((c) => same(c.switches, (args[0] as Switches) ?? live)))) return false;
+      this.tell("This film is shared for watching. To change it, export the .cut and open that.");
+      return true;
+    });
+  }
   state = empty;
-  /** The open file as it is. Reading it changes nothing, so this is the one to draw from. */
+  /** The open file as it is. Reading it changes nothing, so this is the one to draw from. The room closes it when another one takes its place. */
   file!: CutDoc;
   /** Switches are written down after the picture has changed. Anyone who opens the file finds them in it. */
   private later = new Later();
   /** The open file with everything owed to it written down. Not for drawing: asking for it may write. */
   get doc() { this.later.settle(); return this.file; }
-  /** Goes up by one with every film that opens. What was started for an earlier film sees that, and leaves this one alone. */
+  /**
+   * Goes up the moment someone asks for a film: the page itself, a link, a drop, a reset. Whatever was started for an
+   * earlier request sees that after each wait, lets go of what it opened, and touches nothing.
+   */
+  private docEpoch = 0;
+  /** The request that the film on screen came from. What was started for an earlier film sees that, and leaves this one alone. */
   private epoch = 0;
   /** The second half of a press, after its answer is on screen. The next switch waits for it, so nothing trades places. */
   private then = new Later();
   private next(fn: () => void) { this.then.add(fn); this.keep(); }
   media = new MediaLibrary();
   director: Director | null = null;
-  private abort: AbortController | null = null;
   private listeners = new Set<() => void>();
   private hudSeq = 0;
   private booting: Promise<void> | null = null;
@@ -155,7 +162,12 @@ export class Room {
   private tellOnce(text: string, action?: Notice["action"]) { this.tell(text, action); const { notice } = this.state; setTimeout(() => { if (this.state.notice === notice) this.set({ notice: null }); }, 7000); }
 
   // ---- opening films ----
-  boot() { return (this.booting ??= this.start()); }
+  boot(): Promise<void> {
+    if (!this.booting) return (this.booting = this.start());
+    // The page was taken down and put back. A shared film is watched again, also when it had not arrived yet.
+    if (!this.following && !this.state.busy && linkOf(location) && (this.state.shared || this.state.status === "loading")) void this.first();
+    return this.booting;
+  }
   private async start() {
     this.director = new Director(this.media);
     this.director.onPlaying = (playing) => this.set({ playing });
@@ -167,55 +179,92 @@ export class Room {
     const flush = () => { if (this.keeping) void this.flush(); };
     addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
-    try {
-      const kept = localStorage.getItem(AI_STORE) ?? sessionStorage.getItem(AI_STORE);
-      if (kept) { const ai = JSON.parse(kept) as AiConfig; if (ai.accounts) this.set({ ai }); }
-    } catch { /* private mode */ }
-    try {
-      const link = linkOf(location), saved = link ? undefined : await quiet(loadFilm("current"), 2500, undefined);
-      if (link) await this.openShared(link);
-      else this.enter((saved && (await this.restored(saved))) ?? (await this.sampleFilm()));
-      this.director.play();
-    } catch (e) { this.set({ status: "error", error: (e as Error).message }); }
-    void fetch("/api/propose").then((r) => r.json()).then((env) => this.set({ env })).catch(() => {});
+    // An earlier version could remember a model key here. Nothing reads it any more, so it should not stay.
+    try { localStorage.removeItem("altcuts.ai"); sessionStorage.removeItem("altcuts.ai"); } catch { /* private mode */ }
+    await this.first();
     void fetch("/api/export-mp4").then((r) => r.json()).then((x) => this.set({ ffmpeg: !!x.ffmpeg })).catch(() => {});
   }
-  // ---- a film that came through a link, see follow.ts ----
-  private unfollow: (() => void) | null = null;
-  private async openShared(link: Link) {
-    this.unfollow = await openLink(link, {
-      sql: await this.tools.sql(), sample: bundledFilm, tell: (text) => this.tell(text),
-      show: async (doc, fresh) => {
-        if (fresh) { const { sources } = await this.locate(doc.graph()); this.enter({ doc, sources, sample: true, shared: true }); return; }
-        if (!this.state.shared) return;
-        const had = new Set(this.state.cuts.map((c) => c.id));
-        this.then.settle();
-        this.later.settle(); // what is still owed was meant for the version that leaves
-        this.file = doc;
-        this.refresh();
-        const cut = this.state.cuts.findLast((c) => !had.has(c.id));
-        if (!cut) return;
-        this.setMode("stage");
-        this.playCut(cut);
-        this.director!.play();
-        this.say(`${cut.name} just arrived`, `press ${this.state.cuts.length}`);
-        void this.addThumbs();
-      },
-    });
-    if (!this.state.shared) this.unfollow(); // something else was opened meanwhile
+  /** Open what this page was opened for: the film in the link, or the one this browser kept, or the bundled one. */
+  private async first(epoch = ++this.docEpoch) {
+    const stale = () => epoch !== this.docEpoch;
+    try {
+      const link = linkOf(location);
+      if (link) await this.openShared(link, epoch);
+      else {
+        const saved = await quiet(loadFilm("current"), 2500, undefined);
+        const next = (saved && (await this.restored(saved, stale))) ?? (stale() ? null : await this.sampleFilm());
+        if (!next || stale()) { next?.doc.close(); return; }
+        this.enter(next, epoch);
+      }
+      if (!stale()) this.director!.play();
+    } catch (e) { if (!stale()) this.set({ status: "error", error: (e as Error).message }); }
   }
+
+  // ---- a film that came through a link, see follow.ts ----
+  private following: AbortController | null = null;
+  /** Stop watching: the request on its way, the next one, and every listener. The film stays on screen. */
+  unfollow() { this.following?.abort(); this.following = null; }
+  private async openShared(link: Link, epoch: number) {
+    this.unfollow();
+    const mine = (this.following = new AbortController()), sql = await this.tools.sql();
+    if (mine.signal.aborted) return;
+    await openLink(link, {
+      sql, sample: bundledFilm, tell: (text) => this.tell(text),
+      show: async (doc, fresh) => {
+        try {
+          const { sources } = fresh ? await this.locate(doc.graph()) : { sources: null };
+          if (mine.signal.aborted || epoch !== (fresh ? this.docEpoch : this.epoch)) { doc.close(); return false; }
+          if (!sources && this.state.busy) { doc.close(); return false; } // another film is on its way, and this one is asked for again if it stays
+          if (sources) this.enter({ doc, sources, sample: true, shared: true }, epoch); else this.newer(doc);
+          return true;
+        } catch (e) { if (this.file !== doc) doc.close(); throw e; }
+      },
+    }, mine.signal);
+  }
+  /** The film on screen has a newer version. A new cut plays by itself, unless the person is busy with what is there. */
+  private newer(doc: CutDoc) {
+    this.then.settle();
+    this.later.settle(); // what is still owed was meant for the version that leaves
+    const { cuts, playing, mode, shared } = this.state, had = new Set(cuts.map((c) => c.id)), old = this.file;
+    this.file = doc;
+    try { this.refresh(); } catch (e) { this.file = old; throw e; }
+    old.close();
+    const { g, live, cut: on } = this.state;
+    this.set({ cards: codeLayers(doc, g, shared) });
+    if (activeCutOf(g) !== (on?.id ?? null)) this.note(live, on); // the file names its newest cut, and this one plays
+    const cut = this.state.cuts.findLast((c) => !had.has(c.id));
+    if (!cut) return;
+    const play = () => {
+      const now = this.state.cuts.find((c) => c.id === cut.id); // the film may have moved on since
+      if (now) { this.setMode("stage"); this.playCut(now); this.director!.play(); }
+    };
+    if (playing && mode === "stage") { play(); this.say(`${cut.name} just arrived`, `press ${this.state.cuts.length}`); }
+    else this.tell(`${cut.name} just arrived.`, { label: "Play it", run: () => { this.set({ notice: null }); play(); } });
+    void this.addThumbs();
+  }
+
   private async sampleFilm(): Promise<Opening> {
-    const [sql, bytes] = await Promise.all([this.tools.sql(), bundledFilm()]), doc = CutDoc.open(sql, bytes), { sources } = await this.locate(doc.graph());
-    return { doc, sources, sample: true };
+    const [sql, bytes] = await Promise.all([this.tools.sql(), bundledFilm()]), doc = CutDoc.open(sql, bytes);
+    try { return { doc, sources: (await this.locate(doc.graph())).sources, sample: true }; } catch (e) { doc.close(); throw e; }
   }
   /** What this browser kept, ready to open. Null when the takes are gone. */
-  private async restored(saved: Saved): Promise<Opening | null> {
+  private async restored(saved: Saved, stale: () => boolean): Promise<Opening | null> {
+    let doc: CutDoc | null = null;
     try {
-      const doc = CutDoc.open(await this.tools.sql(), saved.bytes), { sources, missing } = await this.locate(doc.graph(), saved.media);
-      if (missing.length) { this.tell(`Your last film could not be reopened. This browser no longer holds ${missing[0]}.`); return null; }
+      doc = CutDoc.open(await this.tools.sql(), saved.bytes);
+      const { sources, missing } = await this.locate(doc.graph(), saved.media);
+      if (missing.length) { if (!stale()) this.tell(`Your last film could not be reopened. This browser no longer holds ${missing[0]}.`); doc.close(); return null; }
       doc.log.push(...saved.log);
       return { doc, sources, takes: saved.media, sample: saved.sample, saved };
-    } catch { return null; }
+    } catch { doc?.close(); return null; }
+  }
+  /** Addresses of the takes that ship with the app. */
+  private shipped: Promise<Set<string>> | null = null;
+  private bundledTakes() {
+    return (this.shipped ??= (async () => {
+      const doc = CutDoc.open(await this.tools.sql(), await bundledFilm());
+      try { return new Set([...doc.graph().assets.values()].flatMap((a) => a.uri ?? [])); } finally { doc.close(); }
+    })().catch((e) => { this.shipped = null; throw e; }));
   }
   /**
    * Find a file for every take: the ones dropped now, then the ones this browser kept, then the bundled ones.
@@ -224,7 +273,7 @@ export class Room {
   private async locate(g: Graph, takes: Record<string, string> = {}, local: File[] = []) {
     const sources = new Map<string, Source>(), missing: string[] = [], list = [...g.assets.values()].filter((a) => a.uri && PLAYABLE.has(a.kind));
     const base = (u: string) => u.split(/[\\/]/).at(-1)!, own = new Set(list.map((a) => a.uri!));
-    const bundled = [...own].some((u) => u.startsWith("media/")) ? new Set([...CutDoc.open(await this.tools.sql(), await bundledFilm()).graph().assets.values()].flatMap((a) => a.uri ?? [])) : new Set<string>();
+    const bundled = [...own].some((u) => u.startsWith("media/")) ? await this.bundledTakes() : new Set<string>();
     for (const a of list) {
       const file = local.find((f) => f.name === base(a.uri!)), key = takes[a.id] ?? (a.meta[KEY.take] as string | undefined) ?? a.sha256;
       const kept = file ?? (bundled.has(a.uri!) || !key ? undefined : await loadTake(key));
@@ -235,34 +284,37 @@ export class Room {
     return { sources, missing };
   }
 
-  /** From here on the room belongs to another film. Returns what had to stop for that, to be said out loud. */
-  private enter({ doc, sources, takes = {}, sample, shared = false, clips, saved }: Opening) {
-    if (!shared && this.state.shared) { this.unfollow?.(); history.replaceState(null, "", withoutLink(location.href)); }
+  /**
+   * From here on the room belongs to another film. Only the newest request gets this far, and nothing in here waits.
+   * Returns what had to stop for that, to be said out loud.
+   */
+  private enter({ doc, sources, takes = {}, sample, shared = false, clips, saved }: Opening, epoch: number) {
     this.then.settle();
     this.later.settle(); // the last film gets what was still owed to it
-    this.epoch++;
-    clearTimeout(this.keeping);
+    const old = this.file as CutDoc | undefined, g = doc.graph(), cards = codeLayers(doc, g, shared), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? null, director = this.director!;
+    const live = active?.switches ?? Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active ?? optionsOf(g, n.id)[0]?.optionKey ?? ""]));
+    if (!shared) { this.unfollow(); if (linkOf(location)) history.replaceState(null, "", withoutLink(location.href)); }
+    this.epoch = epoch;
+    clearTimeout(this.keeping); // what is still to be written belongs to the film that leaves, see setAside
     this.keeping = undefined;
     this.owed = false;
     this.turn++;
-    this.abort?.abort();
     // An export has stopped already, when the change began. What still runs was meant for the film that leaves now.
     const { job } = this.state, stopped = [this.stopped, job && !job.done && job.cancel ? `${job.label} was stopped.` : ""].filter(Boolean).join(" ");
     this.stopped = "";
     job?.cancel?.();
-    const g = doc.graph(), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? null, director = this.director!;
-    const live = active?.switches ?? Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active ?? optionsOf(g, n.id)[0]?.optionKey ?? ""]));
     director.pause();
     const kept = this.media.reset(g, sources, clips);
     if (!kept) for (const p of director.players) p?.reset();
     this.file = doc;
+    if (old !== doc) old?.close();
     this.takes = takes;
     this.slotStart = null;
     const room = saved?.room;
     this.set({
-      status: "ready", film: this.epoch, started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, shared, cut: null, cards: codeLayers(doc, g, shared), saved: saved ? "saved" : "clean",
-      mode: "stage", tab: (room?.tab as Tab) ?? "transcript", draft: null, commenting: false, focusComment: null, hud: null, composing: false, thumbs: new Map(),
-      proposals: room?.proposals ?? [], applied: room?.applied ?? {}, composer: room?.composer ?? null, proposalNote: room?.proposalNote ?? null, proposalFor: room?.proposalFor ?? null,
+      status: "ready", film: this.epoch, started: kept && this.state.started, error: null, notice: this.state.status === "ready" ? null : this.state.notice, fileName: `${fileSlug(String(g.film.meta.title ?? "film"))}.cut`, sample, shared, cut: null, cards, saved: saved ? "saved" : "clean",
+      mode: "stage", tab: (room?.tab as Tab) ?? "transcript", draft: null, commenting: false, focusComment: null, hud: null, thumbs: new Map(),
+      proposals: room?.proposals ?? [], applied: room?.applied ?? {}, proposalNote: room?.proposalNote ?? null, proposalFor: room?.proposalFor ?? null,
     });
     this.refresh(live, active?.id);
     const at = saved ? Math.min(saved.time, Math.max(0, this.state.plan.duration - 0.5)) : 0;
@@ -307,17 +359,21 @@ export class Room {
   async open(files: File[]) {
     const file = files.find((f) => /\.cut$/i.test(f.name)) ?? files[0];
     if (!file) return;
-    if (this.state.status === "loading") await this.booting; // one film at a time, the first one included
-    await this.changing(() => this.bring(file, files));
+    if (this.state.status === "loading") this.unfollow(); // the film that was on its way is not wanted any more
+    await this.changing((epoch, stale) => this.bring(file, files, epoch, stale), true);
   }
-  private async bring(file: File, files: File[]) {
-    let note: Job | null = null;
+  private async bring(file: File, files: File[], epoch: number, stale: () => boolean) {
+    let doc: CutDoc | null = null, clip: Clip | null = null, note: Job | null = null;
     const heard = () => { if (note && this.state.job === note) this.set({ job: null }); };
     try {
       const sql = await this.tools.sql();
-      let next: Opening, said: [string, string?];
+      if (stale()) return;
+      let next: Opening, said: [string, string?], code = 0;
       if (/\.cut$/i.test(file.name)) {
-        const doc = CutDoc.open(sql, new Uint8Array(await file.arrayBuffer())), g = doc.graph(), local = files.filter((f) => f !== file), { sources, missing } = await this.locate(g, {}, local);
+        if (file.size > CUT_MAX) throw new Error(`${file.name} is larger than ${sizeOf(CUT_MAX)}. A .cut holds no video, so this is something else.`);
+        doc = CutDoc.open(sql, new Uint8Array(await file.arrayBuffer()));
+        const g = doc.graph(), local = files.filter((f) => f !== file), { sources, missing } = await this.locate(g, {}, local);
+        if (stale()) return;
         if (missing.length) {
           this.tell(`${file.name} needs its video: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? "\u2026" : ""}`, { label: "Choose it", run: () => { this.set({ notice: null }); void pickFiles("video/*,audio/*,image/*").then((more) => { if (more.length) void this.open([file, ...local, ...more]); }); } });
           return;
@@ -326,20 +382,36 @@ export class Room {
         for (const [id, s] of sources) if ("blob" in s) takes[id] = await this.store(s.blob, g.assets.get(id)!.uri!, (g.assets.get(id)!.meta[KEY.take] as string | undefined) ?? null);
         next = { doc, sources, takes, sample: !Object.keys(takes).length };
         said = [`Opened ${file.name}`, `${cutsOf(g).length} cuts, ${commentsOf(g).length} comments`];
+        code = [...g.assets.values()].filter((a) => a.kind === "code" && a.blob).length;
       } else if (file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(file.name)) {
-        if (!this.working) this.set({ job: (note = { label: `Listening to ${file.name}`, progress: null }) });
-        const info = await probe(file), clip = await makeClip("source", file, true), sha256 = await keyOf(file), take = await this.store(file, file.name, sha256);
+        this.set({ job: (note = { label: `Listening to ${file.name}`, progress: null }) });
+        const info = await probe(file);
+        clip = await makeClip("source", file, true);
+        const sha256 = await keyOf(file), take = await this.store(file, file.name, sha256);
+        if (stale()) return;
         const made = newFilmFromVideo(sql, { name: file.name, ...info, hasSound: !!clip.sound || file.size >= 400e6, peaks: clip.peaks, sha256, take });
-        next = { doc: made.doc, sources: new Map([["source", { blob: file }]]), takes: { source: take }, sample: false, clips: [clip] };
+        doc = made.doc;
+        next = { doc, sources: new Map([["source", { blob: file }]]), takes: { source: take }, sample: false, clips: [clip] };
         said = [made.spoken ? `Found ${made.phrases} phrases` : "No clear speech found, split evenly", "3 cuts ready"];
       } else throw new Error("Drop a video, or a .cut file.");
       heard();
-      const back = await this.setAside(), stopped = this.enter(next);
+      const back = await this.setAside();
+      if (stale()) return;
+      const stopped = this.enter(next, epoch);
+      doc = clip = null; // the room holds them now
       this.keep();
       this.say(...said);
-      if (back || stopped) this.tellOnce([back && `Opened ${file.name}. Your last film is kept.`, stopped].filter(Boolean).join(" "), back);
+      const dark = code > this.state.cards.length && "Live graphics that did not come with this app are switched off.";
+      if (back || dark || stopped) this.tellOnce([(back || dark) && `Opened ${file.name}.`, back && "Your last film is kept.", dark, stopped].filter(Boolean).join(" "), back);
       this.director!.play();
-    } catch (e) { heard(); this.tell((e as Error).message || "This file could not be opened."); }
+    } catch (e) { if (!stale()) this.tell((e as Error).message || "This file could not be opened."); }
+    finally {
+      heard();
+      doc?.close();
+      if (clip) URL.revokeObjectURL(clip.url);
+      // Nothing came of it, and the page is still empty: open what it was going to open.
+      if (!stale() && this.state.status === "loading") await this.first(epoch);
+    }
   }
   /** Put one take in this browser's store. A full disk must not stop anyone from editing. */
   private async store(blob: Blob, name: string, key: string | null) {
@@ -358,8 +430,8 @@ export class Room {
   private owed = false;
   private snapshot(): Saved {
     this.then.settle(); // half a press is never written down
-    const { tab, proposals, applied, composer, proposalNote, proposalFor, sample } = this.state;
-    return { bytes: this.doc.export(), sample, media: this.takes, log: this.doc.log.slice(0, 200), time: this.director!.transport.now(), room: { tab, proposals, applied, composer, proposalNote, proposalFor }, at: Date.now() };
+    const { tab, proposals, applied, proposalNote, proposalFor, sample } = this.state;
+    return { bytes: this.doc.export(), sample, media: this.takes, log: this.doc.log.slice(0, 200), time: this.director!.transport.now(), room: { tab, proposals, applied, proposalNote, proposalFor }, at: Date.now() };
   }
   /** Something changed. Write it soon, and at most about twice a second. */
   keep() {
@@ -369,11 +441,16 @@ export class Room {
     if (this.keeping) return;
     const mine = (this.keeping = setTimeout(() => idle(() => { if (this.keeping === mine) void this.flush(); }), Math.max(80, 600 - (performance.now() - this.lastKeep))));
   }
+  /**
+   * Write the open film down. Both here and when its turn comes, it has to be the person's own film and the one that
+   * is on screen: a film from a link must never land on top of what this browser keeps.
+   */
   private flush() {
     clearTimeout(this.keeping);
     this.keeping = undefined;
+    if (this.state.shared || this.state.status !== "ready") return this.writing;
     this.lastKeep = performance.now();
-    const film = this.snapshot(), { epoch } = this, stale = () => epoch !== this.epoch;
+    const film = this.snapshot(), { epoch } = this, stale = () => epoch !== this.epoch || this.state.shared;
     return (this.writing = this.writing.then(() => (stale() ? undefined : saveFilm("current", film))).then(
       () => { if (stale()) return; if (!this.keeping && !this.owed) this.set({ saved: this.full ? "failed" : "saved" }); if (this.full) throw new Error("full"); },
     ).catch(() => {
@@ -385,19 +462,26 @@ export class Room {
     }));
   }
   private warned = false;
-  /** Keep the open film as the previous one, so opening another can be taken back. */
+  /**
+   * Keep the person's film as the previous one, so opening another can be taken back. When it is not the one on screen,
+   * because a link is, or because nothing is yet, it is the one this browser holds.
+   */
   private async setAside(): Promise<Notice["action"] | undefined> {
     // What was changed last is written first, so nothing is lost if the other film never comes.
     await (this.keeping ? this.flush() : this.writing);
-    if (this.state.shared) { const own = await loadFilm("current"); if (!own) return undefined; await saveFilm("previous", own); return { label: "Go back", run: () => void this.changing(() => this.goBack()) }; }
-    if (this.state.status !== "ready" || this.state.saved === "clean") return undefined;
-    try { await saveFilm("previous", this.snapshot()); } catch { return undefined; }
-    return { label: "Go back", run: () => void this.changing(() => this.goBack()) };
+    const { status, shared, saved } = this.state;
+    try {
+      const own = status === "ready" && !shared && saved !== "clean" ? this.snapshot() : await loadFilm("current");
+      if (!own) return undefined;
+      await saveFilm("previous", own);
+    } catch { return undefined; }
+    return { label: "Go back", run: () => void this.changing((epoch, stale) => this.goBack(epoch, stale)) };
   }
-  private async goBack() {
-    const film = await loadFilm("previous"), next = film && (await this.restored(film));
+  private async goBack(epoch: number, stale: () => boolean) {
+    const film = await loadFilm("previous"), next = film && (await this.restored(film, stale));
+    if (stale()) { next?.doc.close(); return; }
     if (!next) return this.tell("The last film is no longer here.");
-    const stopped = this.enter(next);
+    const stopped = this.enter(next, epoch);
     this.set({ notice: null });
     if (stopped) this.tellOnce(stopped);
     this.keep();
@@ -405,35 +489,44 @@ export class Room {
   }
   /**
    * Swapping one film for another takes a while, so the room shows it first and does it after. Until then the
-   * film is closed for edits: one made now would land in a film that has already been put away.
+   * film is closed for edits: one made now would land in a film that has already been put away. Another press is
+   * not heard either, but another file is: `takeOver` makes the newest request the one that opens the room again.
    */
-  private async changing(fn: () => Promise<void>) {
-    if (this.state.busy) return;
+  private async changing(fn: (epoch: number, stale: () => boolean) => Promise<void>, takeOver = false) {
+    if (this.state.busy && !takeOver) return;
     this.then.settle(); // what was pressed before still belongs to this film
-    let open!: () => void;
-    this.closed = new Promise((ok) => { open = ok; });
+    const epoch = ++this.docEpoch, stale = () => epoch !== this.docEpoch;
+    if (!this.state.busy) this.closed = new Promise((ok) => { this.unlatch = ok; });
     this.stopExport();
     this.set({ busy: true });
-    try { await painted(); await fn(); } finally {
-      this.set({ busy: false });
-      open();
-      // The other film never came, and the export is gone all the same.
-      if (this.stopped) { const { notice } = this.state, said = this.stopped; this.stopped = ""; if (notice) this.tell(`${notice.text} ${said}`, notice.action); else this.tellOnce(said); }
-      if (this.owed) { this.owed = false; this.keep(); }
-    }
+    try { await painted(); if (!stale()) await fn(epoch, stale); } finally { if (!stale()) this.reopen(); }
+  }
+  private reopen() {
+    this.set({ busy: false });
+    this.unlatch();
+    // The other film never came, and the export is gone all the same.
+    if (this.stopped) { const { notice } = this.state, said = this.stopped; this.stopped = ""; if (notice) this.tell(`${notice.text} ${said}`, notice.action); else this.tellOnce(said); }
+    if (this.owed) { this.owed = false; this.keep(); }
   }
   /** Settles when the room is open for edits. */
   private closed: Promise<void> = Promise.resolve();
-  reset() { return this.changing(() => this.restart()); }
-  private async restart() {
+  private unlatch = () => {};
+  reset() { return this.changing((epoch, stale) => this.restart(epoch, stale)); }
+  private async restart(epoch: number, stale: () => boolean) {
+    let next: Opening | null = null;
     try {
       // Fetch first: when that fails, the film on screen is still the one that is kept.
-      const next = await this.sampleFilm(), back = await this.setAside();
-      await (this.writing = this.writing.then(() => dropFilm("current")));
-      const stopped = this.enter(next);
+      next = await this.sampleFilm();
+      const back = await this.setAside();
+      if (stale()) return;
+      await (this.writing = this.writing.then(() => (stale() ? undefined : dropFilm("current"))));
+      if (stale()) return this.keep(); // someone opened another film meanwhile, and until it is here this one still counts
+      const stopped = this.enter(next, epoch);
+      next = null;
       this.tellOnce(`Back to the bundled film.${stopped && ` ${stopped}`}`, back);
       this.director!.play();
-    } catch (e) { this.tell((e as Error).message); }
+    } catch (e) { if (!stale()) this.tell((e as Error).message); }
+    finally { next?.doc.close(); }
   }
 
   /** One plan per set of switches, for as long as the film itself stays the same. */
@@ -523,7 +616,7 @@ export class Room {
     const hit = this.state.cuts.find((c) => same(c.switches, switches));
     if (hit) this.playCut(hit); else this.go({ ...switches }, null);
     this.setMode("stage");
-    if (!hit) this.next(() => this.keepMix(switches));
+    if (!hit && !this.state.shared) this.next(() => this.keepMix(switches)); // a shared film takes no new cut, but any mix of it can be watched
   }
   keepMix(switches: Switches = this.state.live, name?: string) {
     if (this.state.busy) return null;
@@ -618,76 +711,14 @@ export class Room {
   }
 
   // ---- proposals ----
-  private account(p: Provider) { const a = this.state.ai?.accounts[p]; return a?.key ? a : null; }
-  get liveProvider(): Provider | null { const { ai, env } = this.state; return ai && this.account(ai.provider) ? ai.provider : env.anthropic ? "anthropic" : env.openai ? "openai" : null; }
-  get ownKey() { const p = this.liveProvider; return !!p && !!this.account(p); }
-  /** Word timing is an OpenAI-style endpoint, whatever model writes the proposals. */
-  get canTranscribe() { return !!this.account("openai") || this.state.env.openai; }
-  private keyHeaders(p: Provider, model = true): Record<string, string> {
-    const a = this.account(p);
-    return a ? { "x-model-key": a.key, ...(a.base ? { "x-model-base": a.base } : {}), ...(model && a.model ? { "x-model-name": a.model } : {}) } : {};
-  }
-  /** Keys live in this tab, or in this browser when asked. They never enter the .cut or the saved film. */
-  setAi(ai: AiConfig | null) {
-    try {
-      localStorage.removeItem(AI_STORE); sessionStorage.removeItem(AI_STORE);
-      if (ai) (ai.remember ? localStorage : sessionStorage).setItem(AI_STORE, JSON.stringify(ai));
-    } catch { /* private mode */ }
-    this.set({ ai });
-  }
-  /** The note goes at once. The answer may need a moment to notice, or never does, and adds nothing more either way. */
-  stop() { if (!this.abort || this.abort.signal.aborted) return; this.abort.abort(); this.set({ composing: false }); }
-  async propose(intent: string, comment: Comment | null = null) {
+  /** Three bets from the Local Composer. It is a set of editing moves, and it says so. Models work over MCP, see lib/mcp. */
+  propose(intent: string, comment: Comment | null = null) {
     if (this.state.busy) return;
-    this.abort?.abort();
-    const { g, cut, cuts, live } = this.state, provider = this.liveProvider;
+    const { cut, cuts, live } = this.state;
     // Proposals build on a named cut, so an unsaved mix is kept first.
-    const base = cut ?? this.keepMix(live, "Mix") ?? cuts[0];
-    this.set({ tab: "proposals", drawer: true, proposals: [], proposalNote: null, proposalFor: comment?.id ?? null, composing: true, composer: provider ? (provider === "anthropic" ? "Claude" : "OpenAI") : "Local Composer" });
-    const local = (note: string | null) => {
-      const list = composeLocally(this.state.g, base.id, intent, comment);
-      this.set({ proposals: list, composing: false, composer: "Local Composer", proposalNote: note ?? (list.length ? null : "Every move the Local Composer knows is already on the shelf.") });
-      this.keep();
-    };
-    if (!provider) return local(null);
-    const abort = (this.abort = new AbortController()), { epoch } = this;
-    /** Still the film it was asked for, still the last thing asked, and nobody pressed Stop. Looked at after every wait, before anything is written. */
-    const wanted = () => epoch === this.epoch && this.abort === abort && !abort.signal.aborted;
-    const add = (line: string) => {
-      if (!wanted()) return;
-      const from = line.indexOf("{"), to = line.lastIndexOf("}");
-      if (from < 0 || to < from || this.state.proposals.length >= 3) return;
-      try { const p = validateProposal(g, JSON.parse(line.slice(from, to + 1)), "ai", base.id); if (p) this.set({ proposals: [...this.state.proposals, p] }); } catch { /* not a finished line */ }
-    };
-    try {
-      const res = await fetch("/api/propose", {
-        method: "POST", signal: abort.signal, headers: { "content-type": "application/json", ...this.keyHeaders(provider) },
-        body: JSON.stringify({ provider, intent, film: filmBrief(this.state.g, base.id, comment) }),
-      });
-      if (!wanted()) { void res.body?.cancel().catch(() => {}); return; }
-      if (!res.ok || !res.body) throw new Error((await res.json().catch(() => null))?.error ?? `The model answered ${res.status}`);
-      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buf = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (!wanted()) { void reader.cancel().catch(() => {}); return; }
-        buf += value ?? "";
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
-        for (const l of lines) { if (l.startsWith("!error ")) throw new Error(l.slice(7)); add(l); }
-        if (done) break;
-      }
-      if (buf.startsWith("!error ")) throw new Error(buf.slice(7));
-      add(buf);
-      if (!this.state.proposals.length) throw new Error("The model proposed nothing that matches the filmed lines.");
-      this.set({ composing: false });
-      this.keep();
-    } catch (e) {
-      if (!wanted()) return; // whoever took over has said so
-      const n = this.state.proposals.length;
-      if (n) { this.set({ composing: false, proposalNote: `The answer broke off, so there ${n === 1 ? "is one bet" : `are ${n} bets`} instead of three. ${(e as Error).message}` }); this.keep(); }
-      else local(`${(e as Error).message} These came from the Local Composer instead.`);
-    }
+    const base = cut ?? this.keepMix(live, "Mix") ?? cuts[0], proposals = composeLocally(this.state.g, base.id, intent, comment);
+    this.set({ tab: "proposals", drawer: true, proposals, proposalFor: comment?.id ?? null, proposalNote: proposals.length ? null : "Every move the Local Composer knows is already on the shelf." });
+    this.keep();
   }
   accept(p: Proposal) {
     if (this.state.busy || this.state.applied[p.id] === "") return; // on its way
@@ -720,29 +751,6 @@ export class Room {
   // ---- words for an upload ----
   /** `film` is the one that was open when the typing began. Two uploads give their phrases the same names, so the name alone does not tell them apart. */
   renameLine(asset: string, line: string, text: string, film = this.epoch) { if (text.trim() && !this.state.busy && film === this.epoch) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
-  /** The take that could get a transcript: it has sound, phrases, and no words yet. */
-  get wordless(): string | null {
-    const { g, plan } = this.state;
-    if (!g || plan.lines.some((l) => l.words.length)) return null;
-    return plan.lines[0]?.asset ?? null;
-  }
-  async transcribe() {
-    const asset = this.wordless, sound = asset && this.media.get(asset);
-    if (!asset || this.state.busy || this.working) return;
-    if (!sound || !sound.sound || !sound.peaks) return this.tell("The sound of this take is not in memory, so it cannot be transcribed.");
-    const abort = new AbortController(), { cancel, show, over } = this.task("Writing down the words", abort);
-    show(0);
-    try {
-      const { transcribe } = await import("./transcribe.ts");
-      const lines = await transcribe(sound.sound, sound.peaks, this.keyHeaders("openai", false), show, abort.signal);
-      await this.closed;
-      if (over()) return; // another film has opened, or someone pressed Stop
-      if (!lines.length) throw new Error("The transcript came back empty. Is anyone speaking?");
-      this.doc.applyTranscript(asset, lines);
-      this.edited();
-      this.finish("Transcript ready", `${lines.reduce((n, l) => n + l.words.length, 0)} words`);
-    } catch (e) { if (over()) return; cancel(); this.tell((e as Error).message); }
-  }
 
   // ---- out ----
   private jobTimer: ReturnType<typeof setTimeout> | undefined;

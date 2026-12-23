@@ -5,7 +5,8 @@ import { previewProposal, type Proposal } from "@/lib/cut/assemble.ts";
 import { commentsOf, optionLabel, slotsOf } from "@/lib/cut/meta.ts";
 import { gap } from "@/lib/cut/transcript.ts";
 import type { Comment, Line } from "@/lib/cut/types.ts";
-import { labelOf, openComments, placeOf, room, useRoom, type AiAccount, type AiConfig, type Provider, type Tab } from "@/lib/store.ts";
+import { connect } from "@/lib/mcp/connect.ts";
+import { labelOf, openComments, placeOf, room, useRoom, type Tab } from "@/lib/store.ts";
 import { Icon } from "./icons.tsx";
 import { useTick } from "./useTick.ts";
 
@@ -35,7 +36,7 @@ export const Panel = memo(function Panel() {
 interface Entry { line: Line; live: boolean }
 
 function Transcript() {
-  const s = useRoom("g", "plan", "plans", "cuts", "live", "job", "ai", "env"), { g, plan, plans, cuts } = s;
+  const s = useRoom("g", "plan", "plans", "cuts", "live"), { g, plan, plans, cuts } = s;
   const groups = useMemo(() => slotsOf(g).map((slot) => {
     const live = plan.lines.filter((l) => l.slot === slot.switch), out: Entry[] = live.map((line) => ({ line, live: true })), said = new Set(plan.lines.map((l) => l.id));
     // Lines other cuts say here, so what this cut leaves out stays readable.
@@ -75,8 +76,7 @@ function Transcript() {
   return (
     <div className="script" ref={root} onWheel={() => { touched.current = performance.now(); }}>
       {!text && plan.lines.length > 0 && (
-        <div className="note-box"><p>These phrases were found by listening for pauses. Double-click one to give it a name.</p>
-          <p>{room.canTranscribe ? <button className="link strong" disabled={!!s.job && !s.job.done} onClick={() => void room.transcribe()} data-testid="transcribe">Write down every word</button> : <button className="link strong" onClick={() => room.set({ tab: "proposals", settings: true, ai: s.ai ? { ...s.ai, provider: "openai" } : { provider: "openai", accounts: {}, remember: false } })} data-testid="transcribe-key">Add an OpenAI key to get every word</button>}<span className="dim"> The sound is sent, never the picture.</span></p></div>
+        <div className="note-box"><p>These phrases were found by listening for pauses. Double-click one to give it a name.</p></div>
       )}
       {groups.map(({ slot, out }) => out.length > 0 && (
         <section key={slot.switch}>
@@ -111,25 +111,24 @@ function Phrase({ line, index }: { line: Line; index: number }) {
 
 // ---- proposals ----
 function Proposals() {
-  const s = useRoom("g", "settings", "proposals", "proposalFor", "proposalNote", "composing", "composer", "ai", "env"), [intent, setIntent] = useState(""), settings = s.settings, setSettings = (on: boolean) => room.set({ settings: on }), live = room.liveProvider;
+  const s = useRoom("g", "proposals", "proposalFor", "proposalNote"), [intent, setIntent] = useState(""), [agent, setAgent] = useState(false);
   const comment = s.proposalFor ? commentsOf(s.g).find((c) => c.id === s.proposalFor) : null;
   return (
     <div className="proposals">
-      <form onSubmit={(e) => { e.preventDefault(); void room.propose(intent); }}>
+      <form onSubmit={(e) => { e.preventDefault(); room.propose(intent); }}>
         <textarea rows={2} value={intent} onChange={(e) => setIntent(e.target.value)} placeholder="What should the next cut try? Leave empty for three bets." data-testid="intent"
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void room.propose(intent); } }} />
-        {s.composing ? <button type="button" className="btn wide" onClick={() => room.stop()}>Stop</button> : <button type="submit" className="btn solid wide" data-testid="propose">Propose 3 Alternate Cuts</button>}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); room.propose(intent); } }} />
+        <button type="submit" className="btn solid wide" data-testid="propose">Propose 3 Alternate Cuts</button>
         <p className="who">
-          {live ? <span>{live === "anthropic" ? "Claude" : "OpenAI"}, {room.ownKey ? "with your key" : "from this server"}</span> : <span>Local Composer · <button type="button" className="link" onClick={() => setSettings(true)}>Add API key for live AI</button></span>}
-          <button type="button" className="link" onClick={() => setSettings(!settings)} aria-expanded={settings}><Icon name="gear" size={14} />AI Settings</button>
+          <span>Local Composer</span>
+          <button type="button" className="link" onClick={() => setAgent(!agent)} aria-expanded={agent} data-testid="agent">Use Claude Code</button>
         </p>
       </form>
-      {settings && <AiSettings close={() => setSettings(false)} />}
+      {agent && <Agent />}
       {comment && <blockquote><b>{comment.author}</b>{comment.text}</blockquote>}
       {s.proposalNote && <p className="note-box">{s.proposalNote}</p>}
       {s.proposals.map((p) => <ProposalCard key={p.id} p={p} />)}
-      {s.composing && <p className="waiting">{s.composer} is watching the takes<i /></p>}
-      {!s.proposals.length && !s.composing && !s.proposalNote && (
+      {!s.proposals.length && !s.proposalNote && (
         <div className="empty"><p>A proposal is a bet, not an edit. You see what each one gambles on first, then decide which to build.</p><p>Building one adds new branches next to the old ones. Nothing you have is changed.</p></div>
       )}
     </div>
@@ -150,26 +149,14 @@ const ProposalCard = memo(function ProposalCard({ p }: { p: Proposal }) {
     </article>
   );
 });
-function AiSettings({ close }: { close: () => void }) {
-  const s = useRoom("ai"), [v, setV] = useState<AiConfig>(s.ai ?? { provider: "anthropic", accounts: {}, remember: false }), mine = v.accounts[v.provider] ?? { key: "" }, name = v.provider === "anthropic" ? "Anthropic" : "OpenAI";
-  const edit = (patch: Partial<AiAccount>) => setV({ ...v, accounts: { ...v.accounts, [v.provider]: { ...mine, ...patch } } });
-  const done = () => {
-    const accounts = Object.fromEntries(Object.entries(v.accounts).filter(([, a]) => a?.key.trim()).map(([p, a]) => [p, { key: a!.key.trim(), base: a!.base?.trim() || undefined, model: a!.model?.trim() || undefined }])) as AiConfig["accounts"];
-    room.setAi(Object.keys(accounts).length ? { ...v, accounts } : null);
-    close();
-  };
+/** Models do not run here. The person's own coding agent does the thinking, and this says how it gets in. */
+function Agent() {
   return (
-    <form className="settings" onSubmit={(e) => { e.preventDefault(); done(); }} data-testid="ai-settings">
-      <div className="seg small" role="radiogroup" aria-label="Provider">{(["anthropic", "openai"] as Provider[]).map((p) => <button type="button" key={p} role="radio" aria-checked={v.provider === p} aria-selected={v.provider === p} onClick={() => setV({ ...v, provider: p })}>{p === "anthropic" ? "Anthropic" : "OpenAI"}</button>)}</div>
-      <input type="password" autoComplete="off" spellCheck={false} value={mine.key} placeholder={`${name} API key`} aria-label="API key" onChange={(e) => edit({ key: e.target.value })} />
-      <div className="pair">
-        <input type="url" autoComplete="off" spellCheck={false} value={mine.base ?? ""} placeholder="Base URL (optional)" aria-label="Base URL" onChange={(e) => edit({ base: e.target.value })} />
-        <input type="text" autoComplete="off" spellCheck={false} value={mine.model ?? ""} placeholder="Model (optional)" aria-label="Model" onChange={(e) => edit({ model: e.target.value })} />
-      </div>
-      <label><input type="checkbox" checked={v.remember} onChange={(e) => setV({ ...v, remember: e.target.checked })} />Remember in this browser</label>
-      <p>{v.provider === "openai" ? "Writes proposals, and word timing for your own video. " : ""}The key stays in this tab unless you tick the box. It goes to this app&apos;s own server with each request, is used once, and is never stored, logged or written to the .cut.</p>
-      <div className="card-row"><button type="submit" className="btn solid">Save</button>{s.ai && <button type="button" className="btn" onClick={() => { room.setAi(null); close(); }}>Forget keys</button>}<button type="button" className="btn" onClick={close}>Cancel</button></div>
-    </form>
+    <div className="agent" data-testid="agent-setup">
+      <p>Your own Claude Code can cut the bundled film. There is no key to enter here. In a terminal:</p>
+      <code>{connect(location.origin).claude}</code>
+      <p>Then ask it: &ldquo;Use altcuts to make three different cuts of the film, and give me the link.&rdquo;</p>
+    </div>
   );
 }
 
@@ -194,7 +181,7 @@ const Thread = memo(function Thread({ c, n }: { c: Comment; n: number }) {
         <span><b>{c.author}</b>{c.text}</span>
       </button>
       <p className="where"><span className="num">{at === null ? "Not in this cut" : clock(at)}</span>{c.quote && <span>{`on \u201c${c.quote.replace(/[.,]+$/, "")}\u201d`}</span>}{home && <span>from {home.name}</span>}<span className="num">x {Math.round(c.x * 100)} y {Math.round(c.y * 100)}</span></p>
-      {!c.resolved && <div className="card-row"><button className="link strong" onClick={() => void room.propose("", c)} data-testid="turn">Turn comment into 3 cut proposals</button><button className="link" onClick={() => room.resolveComment(c.id, true)}>Resolve</button></div>}
+      {!c.resolved && <div className="card-row"><button className="link strong" onClick={() => room.propose("", c)} data-testid="turn">Turn comment into 3 cut proposals</button><button className="link" onClick={() => room.resolveComment(c.id, true)}>Resolve</button></div>}
       {c.resolved && <div className="card-row"><button className="link" onClick={() => room.resolveComment(c.id, false)}>Reopen</button></div>}
     </article>
   );

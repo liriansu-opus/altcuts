@@ -54,6 +54,7 @@ const element = (tag: string) => tag === "a" ? { href: "", download: "", remove(
   : { videoWidth: 16, videoHeight: 9, removeAttribute() {}, load() {}, onseeked: null as null | (() => void), set currentTime(_: number) { queueMicrotask(() => this.onseeked?.()); } };
 put("document", { hidden: false, body: { append() {} }, addEventListener() {}, createElement: element });
 put("addEventListener", () => {});
+put("location", { href: "http://localhost:3000/", search: "", hash: "", origin: "http://localhost:3000" });
 let frames: (() => void)[] = [];
 put("requestAnimationFrame", (fn: () => void) => frames.push(fn));
 put("cancelAnimationFrame", () => {});
@@ -77,7 +78,7 @@ put("fetch", async (url: string, init: RequestInit = {}) => {
   const own = server.answer?.(url, init.body);
   if (own) return own;
   if (url.endsWith(".cut.gz") && existsSync(`public${url}`)) return new Response(readFileSync(`public${url}`));
-  if (url.startsWith("/api/")) return Response.json(url.includes("propose") ? { anthropic: false, openai: false } : { ffmpeg: true });
+  if (url.startsWith("/api/")) return Response.json({ ffmpeg: true });
   return new Response(`the file ${url}`); // which file was fetched is all a test needs to know
 });
 

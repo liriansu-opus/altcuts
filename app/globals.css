@@ -280,19 +280,11 @@ p:hover > .rename-it, .rename-it:focus-visible { opacity: 1; }
 .proposal li { display: flex; gap: 10px; }
 .proposal li span { width: 60px; color: var(--low); }
 .proposal li em { font-style: normal; color: var(--low); }
-.waiting { padding: 16px 0; border-top: 1px solid var(--line); color: var(--mid); }
-.waiting i { display: block; height: 2px; margin-top: 12px; background: linear-gradient(90deg, transparent, var(--mid), transparent) 0 0 / 40% 100% no-repeat; animation: sweep 1.3s linear infinite; }
-@keyframes sweep { from { background-position: -60% 0; } to { background-position: 160% 0; } }
 blockquote { margin: 0 0 14px; padding: 10px 13px; border-radius: 8px; background: var(--raise); }
 blockquote b, .thread-main b { display: block; font-size: 12.5px; font-weight: 600; color: var(--mid); }
-.settings { display: grid; gap: 10px; margin-bottom: 18px; padding: 14px; border-radius: 10px; background: var(--raise); }
-.settings .seg { justify-self: start; background: var(--bg); }
-.pair { display: grid; grid-template-columns: 3fr 2fr; gap: 6px; }
-.settings input[type=password], .settings input[type=url], .settings input[type=text] { min-width: 0; padding: 8px 11px; border-radius: 6px; background: var(--bg); outline: 1px solid var(--line-2); }
-.settings label { display: flex; gap: 8px; align-items: center; color: var(--mid); }
-.settings input[type=checkbox] { accent-color: var(--text); }
-.settings p { color: var(--low); font-size: 12.5px; }
-.settings .card-row { margin: 2px 0 0; gap: 6px; }
+.agent { display: grid; gap: 10px; margin-bottom: 18px; padding: 14px; border-radius: 10px; background: var(--raise); }
+.agent code { padding: 8px 11px; border-radius: 6px; background: var(--bg); outline: 1px solid var(--line-2); font-size: 12.5px; overflow-wrap: anywhere; user-select: all; }
+.agent p { color: var(--low); font-size: 12.5px; }
 
 .thread { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .thread:first-child { padding-top: 0; }

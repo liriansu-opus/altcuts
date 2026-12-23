@@ -39,10 +39,10 @@ if (!args.url && !existsSync(join(root, ".next", "BUILD_ID"))) { console.error("
 
 /**
  * The production build, on a free port. The app has a few server routes, so this is Next's own server rather than a
- * file server. It is started without model keys, whatever this shell or an .env file says.
+ * file server.
  */
 function build() {
-  return serve({ command: process.execPath, args: [join(root, "node_modules/next/dist/bin/next"), "start", "-H", "127.0.0.1", "-p", "0"], cwd: root, env: { ...process.env, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" } });
+  return serve({ command: process.execPath, args: [join(root, "node_modules/next/dist/bin/next"), "start", "-H", "127.0.0.1", "-p", "0"], cwd: root });
 }
 
 const at = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)];

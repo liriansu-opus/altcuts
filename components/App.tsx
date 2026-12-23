@@ -13,7 +13,7 @@ import { Poster } from "./Viewport.tsx";
 
 export function App() {
   const s = useRoom("status", "error", "mode", "saved", "started", "drawer", "inspector", "notice", "busy"), [drag, setDrag] = useState(false);
-  useEffect(() => { void room.boot(); }, []);
+  useEffect(() => { void room.boot(); return () => room.unfollow(); }, []);
   useEffect(() => { if (!s.started) return; const calm = setTimeout(findGlyphs, 1000); return () => clearTimeout(calm); }, [s.started]);
   useEffect(() => {
     const wake = () => void room.unlock();

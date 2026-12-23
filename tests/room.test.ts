@@ -166,7 +166,7 @@ test("while the room changes films no key and no edit gets through", async () =>
   for (const k of ["1", "2", "g", "c", "t", "p", "m"]) key(room, k);
   room.verdict(slot, option, "KILL"); room.branch(slot, option); room.playCut(room.state.cuts[1]); room.assemble(room.state.cuts[1].switches); room.keepMix(); room.renameCut("opus", "Mine");
   room.removeCut("opus"); room.renameLine("a", "b", "c"); room.set({ draft: { x: 0, y: 0, at: 0, event: null, line: null, quote: null } }); room.saveDraft("Hello"); room.resolveComment(commentsOf(room.state.g)[0]?.id ?? "", true);
-  void room.propose(""); void room.downloadCut(); void room.reset();
+  room.propose(""); void room.downloadCut(); void room.reset();
   assert.equal(room.state.cut?.id, "gemini");
   assert.equal(room.state.mode, "stage");
   assert.equal(room.state.drawer, false);
@@ -237,73 +237,15 @@ test("when the bundled film cannot be opened, the film on screen stays open, kep
   await until("saved", () => room.state.saved === "saved");
   assert.equal(activeCutOf(film(kept()!.bytes)), "gemini");
 });
-test("an answer for the last film does not reach this one", async () => {
+test("proposals for the last film leave with it, and none arrive later", async () => {
   const { room } = await openRoom();
-  room.set({ env: { anthropic: true, openai: false } });
-  server.gate.hold();
-  server.answer = (url) => (url === "/api/propose" ? new Response(JSON.stringify({ title: "Late", bet: "Too late.", changes: [{ switch: "sw_hook", use: "gpt" }] })) : null);
-  const asked = room.propose("");
-  await sleep(10);
+  room.propose("");
+  assert.equal(room.state.proposals.length, 3, "they are here at once");
   await room.reset();
-  server.gate.release();
-  await asked;
   await sleep(700);
-  assert.deepEqual(room.state.proposals, []);
-  assert.equal(room.state.composing, false);
-  assert.equal(room.state.saved, "clean");
-});
-/** An answer that comes piece by piece, from a server that does not care whether anyone still listens. */
-function deafStream() {
-  const queue: { value?: string; done: boolean }[] = [];
-  let wake = () => {};
-  const read = async () => { while (!queue.length) await new Promise<void>((ok) => { wake = ok; }); return queue.shift()!; };
-  const push = (x: { value?: string; done: boolean }) => { queue.push(x); wake(); };
-  const body = { cancel: async () => {}, pipeThrough: () => ({ getReader: () => ({ read, cancel: async () => {} }) }) };
-  return { answer: { ok: true, status: 200, body } as unknown as Response, say: (title: string) => push({ value: `${JSON.stringify({ title, bet: "A bet.", changes: [{ switch: "sw_hook", use: "gpt" }] })}\n`, done: false }), end: () => push({ done: true }) };
-}
-test("a stream that goes on after a Reset never reaches the film that came", async () => {
-  for (const early of [0, 1]) {
-    const { room } = await openRoom(), stream = deafStream();
-    room.set({ env: { anthropic: true, openai: false } });
-    server.answer = (url, body) => (url === "/api/propose" && body ? stream.answer : null);
-    const asked = room.propose("");
-    await until("the answer has begun", () => server.calls.some((c) => c.url === "/api/propose" && c.body));
-    await sleep(10);
-    if (early) { stream.say("In time"); await until("the first bet", () => room.state.proposals.length === 1); }
-    await room.reset();
-    assert.equal(room.state.saved, "clean");
-    stream.say("Late"); stream.end();
-    await asked;
-    await sleep(900); // longer than it takes to write a film down
-    assert.deepEqual(room.state.proposals, []);
-    assert.equal(room.state.composing, false);
-    assert.equal(room.state.proposalNote, null);
-    assert.equal(room.state.saved, "clean");
-    assert.equal(db.log.at(-1), "delete current", db.log.join(", "));
-    assert.ok(!kept(), "nothing is kept");
-  }
-});
-test("a stream that was stopped, or asked again, adds nothing more", async () => {
-  const { room } = await openRoom(), first = deafStream(), second = deafStream();
-  let n = 0;
-  room.set({ env: { anthropic: true, openai: false } });
-  server.answer = (url, body) => (url === "/api/propose" && body ? [first, second][n++].answer : null);
-  const one = room.propose("");
-  await until("the first answer", () => n === 1);
-  await sleep(10);
-  room.stop();
-  assert.equal(room.state.composing, false, "Stop is heard, whatever the server does");
-  const two = room.propose("");
-  await until("the second answer", () => n === 2);
-  await sleep(10);
-  first.say("Of the first"); first.end();
-  await one;
-  assert.equal(room.state.proposals.length, 0);
-  assert.equal(room.state.composing, true, "the second one is still at it");
-  second.say("Of the second"); second.end();
-  await two;
-  assert.deepEqual(room.state.proposals.map((p) => p.title), ["Of the second"]);
-  assert.equal(room.state.composing, false);
+  assert.deepEqual([room.state.proposals, room.state.proposalNote, room.state.saved], [[], null, "clean"]);
+  assert.ok(!kept(), "nothing is kept");
+  assert.equal(server.calls.filter((c) => /propose|transcribe/.test(c.url)).length, 0);
 });
 test("a name typed for a phrase of the last film is not written into this one", async () => {
   const { room } = await openRoom();
@@ -378,7 +320,7 @@ test("a mix from the grid is on the stage from the first moment, and a cut one f
 });
 test("a proposal is on the shelf only when it is", async () => {
   const { room } = await openRoom();
-  await room.propose("");
+  room.propose("");
   const [p, q] = room.state.proposals;
   room.accept(p); room.accept(p);
   assert.equal(room.state.applied[p.id], "", "being made");

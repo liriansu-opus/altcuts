@@ -17,7 +17,6 @@ const P = {
   minus: "M3 8h10",
   panel: "M2 3.5h12v9H2zM9.8 3.5v9",
   more: "M3.4 8h0M8 8h0M12.6 8h0",
-  gear: "M3 4.6h6M12 4.6h1M3 11.4h1M7 11.4h6M10.5 6.1a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5.5 12.9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z",
 } as const;
 
 export type IconName = keyof typeof P;
