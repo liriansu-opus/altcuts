@@ -2,7 +2,8 @@
  * Fails when something private is about to become public: key-shaped strings,
  * home directory paths, or any word listed in ALTCUTS_PRIVATE_WORDS
  * (comma separated, never committed). Reads every tracked or trackable file,
- * binaries included, plus the whole commit history.
+ * binaries included, plus the whole commit history. The name of the branch is
+ * published too, so it may hold none of those, and no ticket number either.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -25,5 +26,16 @@ const printable = (buf) => (buf.includes(0) ? (buf.toString("latin1").match(/[\x
 const files = git("ls-files", "-co", "--exclude-standard", "-z").split("\0").filter(Boolean);
 for (const f of files) { scan("(path)", f); scan(f, printable(readFileSync(f)).replace(/"integrity": "[^"]+"/g, "")); }
 scan("(git log)", git("log", "--branches", "--tags", "--format=%an <%ae>%n%B"));
-console.log(`${files.length} files and ${git("rev-list", "--branches", "--tags", "--count").trim()} commits scanned, ${hits} hits, ${words.length} private words.`);
+
+// Where this branch is about to go: its own name, where it pushes to, and what a build server calls it.
+const ask = (...a) => { try { return git(...a).trim(); } catch { return ""; } };
+const branch = ask("symbolic-ref", "--short", "-q", "HEAD");
+const names = new Set([branch, branch && ask("for-each-ref", "--format=%(push:short)", `refs/heads/${branch}`), process.env.GITHUB_HEAD_REF, process.env.GITHUB_REF_NAME, process.env.VERCEL_GIT_COMMIT_REF].filter(Boolean));
+const ticket = /(?:item|issue|ticket|task|bug|story)s?[-_#]?\d+|(?:^|[/_-])[a-z]{2,6}-\d{2,}(?![\d.])/i;
+for (const name of names) {
+  scan("(branch)", name);
+  const m = ticket.exec(name);
+  if (m) { hits++; console.log(`(branch) ${name}: "${m[0]}" looks like a ticket number. Rename the branch before you push it.`); }
+}
+console.log(`${files.length} files, ${names.size} branch names and ${git("rev-list", "--branches", "--tags", "--count").trim()} commits scanned, ${hits} hits, ${words.length} private words.`);
 process.exit(hits ? 1 : 0);
