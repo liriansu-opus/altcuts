@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
@@ -174,4 +175,19 @@ test("a warm instance believes the disk and not its memory", async () => {
 test("ids are checked, and the environment picks the store", async () => {
   await assert.rejects(new FileDriver(place()).read("../../etc/passwd"));
   assert.deepEqual([{}, { VERCEL: "1" }, { VERCEL: "1", UPSTASH_REDIS_REST_URL: "https://x", UPSTASH_REDIS_REST_TOKEN: "placeholder" }, { VERCEL: "1", ALTCUTS_STORE: "fs" }].map((e) => pickDriver(e).name), ["fs", "warm", "redis", "fs"]);
+});
+
+test("the time is read once the lock is held: a film that expired during the wait takes no more changes", async () => {
+  const dir = place(), { share } = newFilmId(), go = join(dir, "go"), over = join(dir, "over"), start = Date.now();
+  const store = new FileDriver(dir, 500, () => (existsSync(over) ? start + 8 * day : start));
+  assert.equal(await store.swap(share, 0, film(1)), true);
+  const holder = apart([[join(dir, "films.db"), go, over]], `const [file, go, over] = process.argv.slice(1), { DatabaseSync } = await import("node:sqlite"), { existsSync, writeFileSync } = await import("node:fs"), db = new DatabaseSync(file);
+    db.exec("BEGIN IMMEDIATE"); writeFileSync(file + ".held", "");
+    while (!existsSync(go)) await new Promise((ok) => setTimeout(ok, 2));
+    await new Promise((ok) => setTimeout(ok, 200)); writeFileSync(over, ""); db.exec("COMMIT"); console.log("true");`);
+  while (!existsSync(join(dir, "films.db.held"))) await new Promise((ok) => setTimeout(ok, 2));
+  writeFileSync(go, "");
+  assert.equal(await store.swap(share, 1, film(2)), false);
+  await holder;
+  assert.equal(await store.read(share), null);
 });

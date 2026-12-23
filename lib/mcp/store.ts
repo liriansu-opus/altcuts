@@ -3,7 +3,8 @@
  * got there first, so two agents can never overwrite each other. Three drivers, picked from the environment:
  *
  *   redis   Upstash over REST, when its two variables are set. Shared by every server, kept for a week.
- *   fs      One SQLite file in the temporary directory, on your own machine. Kept for a week.
+ *   fs      One SQLite file in the temporary directory, on your own machine. Kept for a week at most: the oldest films
+ *           leave when there are more than 500, and the system may empty that directory.
  *   warm    The same file on a serverless host with no database. It belongs to one instance and goes when that goes, so
  *           following a film works only while the same instance answers.
  *
@@ -79,9 +80,9 @@ export class FileDriver implements Driver {
     await mkdir(/*turbopackIgnore: true*/ this.dir, { recursive: true, mode: 0o700 });
     const fresh = !existsSync(/*turbopackIgnore: true*/ this.file);
     const done = await this.use((db) => {
-      const now = this.now();
       db.exec("BEGIN IMMEDIATE");
       try {
+        const now = this.now(); // after the wait for the lock, or a film could expire meanwhile and still count
         db.exec(TABLE);
         const held = db.prepare("SELECT version FROM films WHERE share = ? AND until > ?").get(share, now);
         const ours = Number(held?.version ?? 0) === expected;

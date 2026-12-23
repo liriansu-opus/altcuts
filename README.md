@@ -136,7 +136,7 @@ What following a film can promise depends on those two:
 | | With Upstash Redis | Without a database |
 | --- | --- | --- |
 | Who can follow | Every server instance reads the same film | Only the instance that made the film has it, so it is best effort |
-| How long | Seven days after the last change | Until that instance goes, which can be minutes |
+| How long | Seven days after the last change | No promise: until that instance goes, which can be minutes |
 | `#p=` permalinks | Work | Work |
 
 When a film is gone the agent is told to start a new one, and whoever opens its link is told as well.
@@ -169,7 +169,7 @@ claude -p "Use altcuts to make one shorter cut. Give me both links." \
   --no-session-persistence --allowedTools "mcp__altcuts__*"
 ```
 
-Films are kept in one SQLite file in your temporary directory. `npm test` covers the rest: cuts written at once from several processes, forged origins, limits, damaged files and links, and the real room with a slow network. The Redis tests run when `redis-server` is installed.
+On your own machine films are kept in one SQLite file in the temporary directory: for a week at most, the newest 500, and only until the system empties that directory. `npm test` covers the rest: cuts written at once from several processes, forged origins, limits, damaged files and links, and the real room with a slow network. The Redis tests run when `redis-server` is installed.
 
 ### Timing every control
 

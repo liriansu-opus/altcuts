@@ -33,7 +33,11 @@ async function using<T>(packed: Uint8Array, job: (doc: CutDoc) => T | Promise<T>
 
 const round = (n: number) => +n.toFixed(2);
 const said = (p: Plan) => p.lines.map((l) => l.text).join(" ");
-const kept = (d: Desk) => (d.store.name === "warm" ? "This server has no shared storage, so the film lasts only while this instance runs, and editorUrl may lose it at any time. permalinkUrl works regardless." : "Seven days after the last change.");
+const KEPT: Record<Driver["name"], string> = {
+  redis: "Seven days after the last change.",
+  fs: "Up to seven days after the last change, in the temporary directory of this one machine. It goes earlier when that directory is emptied or when many newer films arrive. permalinkUrl works regardless.",
+  warm: "This server has no shared storage, so the film lasts only while this instance runs, and editorUrl may lose it at any time. permalinkUrl works regardless.",
+};
 const watch = (d: Desk, share: string, link?: string | null) => `${d.site}/?film=${share}${link ? `#p=${link}` : ""}`;
 
 function parse(filmId: string) {
@@ -64,7 +68,7 @@ export async function createFilm(d: Desk) {
     const g = doc.graph(), { share, film } = newFilmId(), first = pack(1, parse(film).owner, await seal(doc));
     if (!(await d.store.swap(share, 0, first))) throw new Error("The new id is taken.");
     return {
-      filmId: film, shareId: share, version: first.version, editorUrl: watch(d, share), kept: kept(d),
+      filmId: film, shareId: share, version: first.version, editorUrl: watch(d, share), kept: KEPT[d.store.name],
       summary: { title: g.film.meta.title, slots: slotsOf(g).map((s) => ({ switch: s.switch, label: s.label })), filmedLines: inventory(g).length, cuts: cutsOf(g).map((c) => ({ cutId: c.id, name: c.name, seconds: round(resolve(g, c.switches).duration) })) },
     };
   });
