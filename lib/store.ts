@@ -17,7 +17,7 @@ import { newFilmFromVideo } from "./cut/upload.ts";
 import { save, sizeOf, zip } from "./download.ts";
 import type { Mp4Request } from "./export/mp4-browser.ts";
 import { linkOf, lookOnly, openLink, withoutLink, type Link } from "./follow.ts";
-import { NoStorage, keyOf, loadFilm, loadTake, putAside, saveFilm, saveTake, type Saved } from "./persist.ts";
+import { NoStorage, keyOf, loadFilm, loadTake, putAside, saveFilm, saveTake, takeBack, type Saved } from "./persist.ts";
 import { Director } from "./player/director.ts";
 import { MediaLibrary, PLAYABLE, get, makeClip, type Clip, type Source } from "./player/media.ts";
 import { Player } from "./player/player.ts";
@@ -113,8 +113,8 @@ interface Shot { g: Graph; plan: Plan; live: Switches; sample: boolean; title: s
 /** The two heavy things the room is handed rather than makes: the database engine, and the renderer nobody loads before they export. */
 interface Tools { sql: () => Promise<SqlJsStatic>; render: (job: Mp4Request) => Promise<{ blob: Blob; skipped: number }> }
 
-/** The film that leaves could not be put away, so it does not leave. `again` is false when trying again cannot help. */
-class NotAside extends Error { readonly again: boolean; constructor(message: string, again: boolean) { super(message); this.again = again; } }
+/** The film that leaves could not be put away, so it does not leave. `next` is what helps: trying again, something else, or nothing. */
+class NotAside extends Error { readonly next?: "again" | Notice["action"]; constructor(message: string, next?: "again" | Notice["action"]) { super(message); this.next = next; } }
 /** What changes the film. While the room changes films none of it is taken. A film that came through a link never takes it. Playing a mix that is already a cut is fine, and so is putting the pin away. */
 const EDITS = ["renameCut", "removeCut", "verdict", "resolveComment", "propose", "accept", "renameLine", "startComment", "saveDraft", "keepMix", "reset"] as const;
 
@@ -194,7 +194,7 @@ export class Room {
       const link = linkOf(location);
       if (link) await this.openShared(link, epoch);
       else {
-        const read = await quiet(loadFilm("current").then((film) => ({ film })), 2500, null), saved = read?.film;
+        const read = await quiet(this.writing.then(() => this.recall()).then(() => loadFilm("current")).then((film) => ({ film })), 2500, null), saved = read?.film;
         const next = (saved && (await this.restored(saved, stale))) ?? (stale() ? null : await this.sampleFilm());
         if (!next || stale()) { next?.doc.close(); return; }
         this.enter(next, epoch);
@@ -288,6 +288,14 @@ export class Room {
     return { sources, missing };
   }
 
+  /** What the room works out from a film before it can show it. A file that is bent out of shape fails here, while the last film is still whole. */
+  private study(doc: CutDoc, shared = false) {
+    const g = doc.graph(), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? null;
+    const live = active?.switches ?? Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active ?? optionsOf(g, n.id)[0]?.optionKey ?? ""]));
+    for (const c of cuts) { this.plan(g, c.switches); same(c.switches, live); }
+    this.plan(g, live);
+    return { g, active, live, cards: codeLayers(doc, g, shared) };
+  }
   /**
    * From here on the room belongs to another film. Only the newest request gets this far, and nothing in here waits.
    * Returns what had to stop for that, to be said out loud.
@@ -295,8 +303,7 @@ export class Room {
   private enter({ doc, sources, takes = {}, sample, shared = false, clips, saved }: Opening, epoch: number) {
     this.then.settle();
     this.later.settle(); // the last film gets what was still owed to it
-    const old = this.file as CutDoc | undefined, g = doc.graph(), cards = codeLayers(doc, g, shared), cuts = cutsOf(g), active = cuts.find((c) => c.id === activeCutOf(g)) ?? null, director = this.director!;
-    const live = active?.switches ?? Object.fromEntries([...g.nodes.values()].filter((n) => n.kind === "switch").map((n) => [n.id, n.active ?? optionsOf(g, n.id)[0]?.optionKey ?? ""]));
+    const old = this.file as CutDoc | undefined, { g, active, live, cards } = this.study(doc, shared), director = this.director!;
     if (!shared) { this.unfollow(); if (linkOf(location)) history.replaceState(null, "", withoutLink(location.href)); }
     this.epoch = epoch;
     clearTimeout(this.keeping); // what is still to be written belongs to the film that leaves, see setAside
@@ -400,14 +407,18 @@ export class Room {
         said = [made.spoken ? `Found ${made.phrases} phrases` : "No clear speech found, split evenly", "3 cuts ready"];
       } else throw new Error("Drop a video, or a .cut file.");
       heard();
-      const back = await this.setAside(stale, `${file.name} was not opened`);
+      this.study(next.doc);
+      const film: Saved = { bytes: next.doc.export(), sample: next.sample, media: next.takes ?? {}, log: next.doc.log.slice(0, 200), time: 0, room: { tab: "transcript", proposals: [], applied: {}, proposalNote: null, proposalFor: null }, at: Date.now() };
+      const { back, kept } = await this.setAside(stale, `${file.name} was not opened`, film);
       if (stale()) return;
-      const stopped = this.enter(next, epoch);
+      // It is written down already. A second write would only land on top of what another page saved since.
+      const stopped = this.enter(kept ? { ...next, saved: film } : next, epoch);
       doc = clip = null; // the room holds them now
-      this.keep();
+      if (!kept) this.keep();
       this.say(...said);
       const dark = code > this.state.cards.length && "Live graphics that did not come with this app are switched off.";
       if (back || dark || stopped) this.tellOnce([(back || dark) && `Opened ${file.name}.`, back && "Your last film is kept.", dark, stopped].filter(Boolean).join(" "), back);
+      if (kept && this.full) this.unkept();
       this.director!.play();
     } catch (e) { if (!stale()) this.refused(e as Error, () => this.open(files)); }
     finally {
@@ -428,7 +439,8 @@ export class Room {
   private full = false;
   /** Why the other film is not here, with a way to try once more when that can help. */
   private refused(e: Error, again: () => unknown) {
-    this.tell(e.message || "This file could not be opened.", e instanceof NotAside && e.again ? { label: "Try again", run: () => { this.set({ notice: null }); void again(); } } : undefined);
+    const next = e instanceof NotAside ? e.next : undefined;
+    this.tell(e.message || "This file could not be opened.", next === "again" ? { label: "Try again", run: () => { this.set({ notice: null }); void again(); } } : next);
   }
 
   // ---- keeping the film in this browser ----
@@ -443,6 +455,11 @@ export class Room {
    * are gone. The first save puts it aside instead of writing over it.
    */
   private unread = false;
+  /**
+   * It was like that, with edits on top, when someone asked for another film. Then two films would leave at once, and
+   * only one can be put aside. A save may still land before the other film is ready, which is too late to have been read.
+   */
+  private torn = false;
   private get back(): NonNullable<Notice["action"]> { return { label: "Go back", run: () => void this.changing((epoch, stale) => this.goBack(epoch, stale)) }; }
   private snapshot(): Saved {
     this.then.settle(); // half a press is never written down
@@ -470,38 +487,58 @@ export class Room {
     return (this.writing = this.writing.then(async () => {
       if (stale()) return;
       if (!this.unread) return saveFilm("current", film);
+      await this.recall();
       const found = await putAside(null, film);
       this.unread = false;
+      if (!found) this.torn = false; // there was no other film after all
       if (found && !stale()) this.tellOnce("The film that was kept here before is still kept.", this.back);
     }).then(
       () => { if (stale()) return; if (!this.keeping && !this.owed) this.set({ saved: this.full ? "failed" : "saved" }); if (this.full) throw new Error("full"); },
-    ).catch(() => {
-      if (stale()) return;
-      if (this.state.saved === "failed" && this.warned) return;
-      this.warned = true;
-      this.set({ saved: "failed" });
-      this.tell("This browser has no room to keep the film. Download the .cut before you close the tab.");
-    }));
+    ).catch(() => { if (!stale()) this.unkept(); }));
+  }
+  private unkept() {
+    if (this.state.saved === "failed" && this.warned) return;
+    this.warned = true;
+    this.set({ saved: "failed" });
+    this.tell("This browser has no room to keep the film. Download the .cut before you close the tab.");
   }
   private warned = false;
   /**
    * Keep the person's film as the previous one, so opening another can be taken back. When it is not the one on screen,
-   * because a link is, or because nothing is yet, it is the one this browser holds. `drop` clears its place in the same
-   * step. The room is closed for edits from before the copy is taken until the other film is here, so the copy is whole.
+   * because a link is, or because nothing is yet, it is the one this browser holds. `next` takes its place in the
+   * same step, or "drop" clears it, and `kept` says that this was written. The room is closed for edits from before the
+   * copy is taken until the other film is here, so the copy is whole.
    *
    * Throws when it cannot be read or written. Then nothing in this browser has changed, and nothing on screen may either.
    */
-  private async setAside(stale: () => boolean, instead: string, drop = false): Promise<Notice["action"] | undefined> {
+  private async setAside(stale: () => boolean, instead: string, next: Saved | "drop"): Promise<{ back?: Notice["action"]; kept: boolean }> {
     // What was changed last is written first, so nothing is lost if the other film never comes.
     await (this.keeping ? this.flush() : this.writing);
+    if (this.torn && !stale()) throw this.unread
+      ? new NotAside(`The film this browser keeps could not be opened, and your changes here are not saved, so ${instead}. Download the .cut to be safe, or save again first.`, { label: "Save again", run: () => { this.set({ notice: null }); this.keep(); } })
+      : new NotAside(`The film that was kept here before is still kept, but only until another one leaves, so ${instead}. Go back to it now, or do that again to let it go.`, this.back);
     const { status, shared, saved } = this.state, own = status === "ready" && !shared && saved !== "clean";
-    const put = this.writing.then(() => (stale() ? false : putAside(own ? this.snapshot() : null, drop ? "drop" : "keep")));
+    const put = this.writing.then(async () => {
+      await this.recall();
+      if (stale()) return false;
+      const found = await putAside(own ? this.snapshot() : null, next);
+      // Another film was asked for while this one was written. It will not be shown, so it may not be what is kept.
+      if (next !== "drop" && stale()) { this.astray = { film: next, found }; await this.recall().catch(() => {}); }
+      return found;
+    });
     this.writing = put.then(() => {}, () => {});
-    try { return (await put) ? this.back : undefined; } catch (e) {
-      if (!(e instanceof NoStorage)) throw new NotAside(own ? `Your film could not be put aside, so ${instead}. Download the .cut to be safe, make room in this browser, then try again.` : `The film this browser keeps could not be put aside, so ${instead}. Make room in this browser, then try again.`, true);
-      if (own) throw new NotAside(`This browser keeps no films, and the one on screen would be lost, so ${instead}. Download the .cut, reload the page, then try again.`, false);
-      return undefined;
+    try { return { back: (await put) ? this.back : undefined, kept: true }; } catch (e) {
+      if (!(e instanceof NoStorage)) throw new NotAside(own ? `Your film could not be put aside, so ${instead}. Download the .cut to be safe, make room in this browser, then try again.` : `The film this browser keeps could not be put aside, so ${instead}. Make room in this browser, then try again.`, "again");
+      if (own) throw new NotAside(`This browser keeps no films, and the one on screen would be lost, so ${instead}. Download the .cut, reload the page, then try again.`);
+      return { kept: false };
     }
+  }
+  /** A film that was written down and never shown. It is taken back before anything else is read or put aside, or it would push out the one that counts. */
+  private astray: { film: Saved; found: boolean } | null = null;
+  private async recall() {
+    if (!this.astray) return;
+    await takeBack(this.astray.film, this.astray.found);
+    this.astray = null;
   }
   private async goBack(epoch: number, stale: () => boolean) {
     const { notice } = this.state;
@@ -527,7 +564,10 @@ export class Room {
     if (this.state.busy && !takeOver) return;
     this.then.settle(); // what was pressed before still belongs to this film
     const epoch = ++this.docEpoch, stale = () => epoch !== this.docEpoch;
-    if (!this.state.busy) this.closed = new Promise((ok) => { this.unlatch = ok; });
+    if (!this.state.busy) {
+      this.closed = new Promise((ok) => { this.unlatch = ok; });
+      this.torn = this.unread && this.state.saved !== "clean";
+    }
     this.stopExport();
     this.set({ busy: true });
     try { await painted(); if (!stale()) await fn(epoch, stale); } finally { if (!stale()) this.reopen(); }
@@ -548,7 +588,7 @@ export class Room {
     try {
       // Fetch first: when that fails, the film on screen is still the one that is kept.
       next = await this.sampleFilm();
-      const back = await this.setAside(stale, "nothing was reset", true);
+      const { back } = await this.setAside(stale, "nothing was reset", "drop");
       if (stale()) { if (this.state.saved !== "clean") this.keep(); return; } // someone opened another film meanwhile, and until it is here this one still counts
       const stopped = this.enter(next, epoch);
       next = null;

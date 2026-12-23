@@ -54,19 +54,35 @@ export const saveFilm = async (slot: Slot, film: Saved) => { await run("films", 
  * The film that leaves becomes `previous`: `film`, or without one whatever `current` holds. What becomes of `current`
  * itself is part of the same step. All of it happens or none of it, and then it throws. Says whether there was a film.
  */
-export async function putAside(film: Saved | null, current: "keep" | "drop" | Saved = "keep"): Promise<boolean> {
+export async function putAside(film: Saved | null, current: "drop" | Saved): Promise<boolean> {
   let found = !!film;
   await run("films", "readwrite", (s) => {
     const move = (leaves: Saved | undefined) => {
       if (leaves) { found = true; s.put(leaves, "previous"); }
-      if (current === "drop") s.delete("current"); else if (current !== "keep") s.put(current, "current");
+      if (current === "drop") s.delete("current"); else s.put(current, "current");
     };
     if (film) return move(film);
     const held: IDBRequest<Saved | undefined> = s.get("current");
     held.onsuccess = () => move(held.result);
   });
-  if (current !== "keep") mark(current !== "drop");
+  mark(current !== "drop");
   return found;
+}
+/**
+ * Undo a `putAside` whose film never got on screen: the one it moved to `previous` is `current` again, or nothing is if
+ * there was none. When `current` holds something else by now, another page put it there, and it stays.
+ */
+export async function takeBack(film: Saved, found: boolean) {
+  let none = false;
+  await run("films", "readwrite", (s) => {
+    const held: IDBRequest<Saved | undefined> = s.get("current"), last: IDBRequest<Saved | undefined> = s.get("previous");
+    last.onsuccess = () => {
+      const now = held.result;
+      if (!now || now.at !== film.at || now.bytes.length !== film.bytes.length || now.bytes.some((b, i) => b !== film.bytes[i])) return;
+      if (found && last.result) s.put(last.result, "current"); else { none = true; s.delete("current"); }
+    };
+  });
+  if (none) mark(false);
 }
 export const loadTake = async (key: string) => (await run<Take | undefined>("takes", "readonly", (s) => s.get(key)).catch(() => undefined))?.blob;
 

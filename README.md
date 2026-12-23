@@ -124,7 +124,7 @@ The three bundled cuts download as finished files. Any other cut is rendered in 
 
 ## Deploy to Vercel
 
-Import the repository and deploy. There is nothing you have to configure. Everything works there, MP4 export included, because the browser does the rendering.
+Import the repository and deploy. There is nothing you have to configure. Editing and MP4 export run in the browser, so they work there as they do on your machine. How long a film made by an agent can be followed depends on the variables below.
 
 | Variable | Does |
 | --- | --- |

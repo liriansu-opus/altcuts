@@ -3,28 +3,13 @@ import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import { at, db, happen, kept, leave, look, net, shared, sleep, until, visit } from "./helpers/page.ts"; // first: it is the browser
 import { SQL, film, open } from "./helpers/films.ts";
+import { HOW, dropped, filmWith, firstCut, held, lastCut, saved, settled } from "./helpers/own.ts";
 import { CutDoc } from "../lib/cut/doc.ts";
-import { cutsOf } from "../lib/cut/meta.ts";
 import { sha256 } from "../lib/cut/sha256.ts";
-import type { Saved } from "../lib/persist.ts";
 import type { Room } from "../lib/store.ts";
 
 afterEach(leave);
 
-/** A film of someone's own: the bundled takes, one more cut, and optionally more. */
-function filmWith(name: string, also?: (doc: CutDoc) => void): Uint8Array<ArrayBuffer> {
-  const doc = CutDoc.open(SQL, film);
-  try {
-    const cut = doc.edit("Save", () => doc.saveCut({ name, switches: { ...cutsOf(doc.graph())[0].switches, sw_hook: "gemini" }, bet: "Mine.", origin: "assembled" }));
-    doc.setSwitches(cut.switches, cut);
-    also?.(doc);
-    return doc.export() as Uint8Array<ArrayBuffer>;
-  } finally { doc.close(); }
-}
-const saved = (name: string): Saved => ({ bytes: filmWith(name), sample: true, media: {}, log: [], time: 0, room: { tab: "transcript", proposals: [], applied: {}, proposalNote: null, proposalFor: null }, at: 1 });
-const dropped = (name: string, bytes = filmWith(name)) => [new File([bytes], `${name}.cut`)];
-const lastCut = (bytes: Uint8Array) => { const doc = CutDoc.open(SQL, bytes); try { return cutsOf(doc.graph()).at(-1)!.name; } finally { doc.close(); } };
-const settled = (room: Room) => until("the film to be saved", () => room.state.saved === "saved");
 
 test("a film dropped while a shared one is still on its way wins, and what this browser kept stays safe", async (t) => {
   for (const early of [true, false]) await t.test(early ? "the shared film answers while the drop is being opened" : "the shared film answers after the drop is on screen", async () => {
@@ -160,13 +145,9 @@ test("a page that holds a model key from an earlier version forgets it, and prop
 });
 
 // ---- the film that leaves is put away first, or it does not leave ----
-const firstCut = (bytes: Uint8Array) => { const doc = CutDoc.open(SQL, bytes); try { return cutsOf(doc.graph())[0].name; } finally { doc.close(); } };
-/** What this browser holds, down to the byte. */
-const held = () => (["current", "previous"] as const).map((slot) => { const f = kept(slot); return f ? `${sha256(f.bytes)} ${f.at}` : null; });
-const HOW = [["throws on the spot", "throw"], ["is taken back at the end", "abort"]] as const;
 
 test("a kept film that cannot be put aside is never written over: dropping a film on a shared page", async (t) => {
-  for (const [what, how] of HOW) for (const op of ["put previous", "get current"]) await t.test(`${op} ${what}`, async () => {
+  for (const [what, how] of HOW) for (const op of ["put previous", "get current", "put current"]) await t.test(`${op} ${what}`, async () => {
     const far = await shared(), room = visit(`/?film=${far.id}`);
     db.films.set("current", saved("Original"));
     net.films = far.films;
@@ -192,12 +173,12 @@ test("a kept film that cannot be put aside is never written over: dropping a fil
 });
 
 test("a kept film that cannot be put aside is never written over: dropping a film before anything is on screen", async (t) => {
-  for (const [what, how] of HOW) for (const link of [true, false]) await t.test(`${link ? "a shared film" : "the kept film"} is on its way, and the write ${what}`, async () => {
+  for (const [what, how] of HOW) for (const link of [true, false]) for (const op of ["put previous", "put current"]) await t.test(`${link ? "a shared film" : "the kept film"} is on its way, and ${op} ${what}`, async () => {
     const far = await shared(), room = visit(link ? `/?film=${far.id}` : "/");
     db.films.set("current", saved("Original"));
     net.films = far.films;
     const before = held();
-    db.fault = (asked) => (asked === "put previous" ? how : null);
+    db.fault = (asked) => (asked === op ? how : null);
     const booted = room.boot(), opened = room.open(dropped("Local"));
     await Promise.all([booted, opened]);
     happen("pagehide");
