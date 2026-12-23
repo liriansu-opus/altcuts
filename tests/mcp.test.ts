@@ -14,7 +14,7 @@ import { cutsOf, optionsOf } from "../lib/cut/meta.ts";
 import { gunzip, gzip, toBase64Url } from "../lib/cut/pack.ts";
 import { resolve } from "../lib/cut/resolve.ts";
 import { packCut, unpackCut } from "../lib/cut/share.ts";
-import { Puller, REST, Watch, linkOf, openLink, pace, withoutLink } from "../lib/follow.ts";
+import { Puller, REST, Watch, linkOf, lookOnly, openLink, pace, withoutLink } from "../lib/follow.ts";
 import { MAX_BYTES, inspectFilm, unpackFilm } from "../lib/mcp/gate.ts";
 import { INSTRUCTIONS, SKILL, connect as setup, llmsTxt } from "../lib/mcp/guide.ts";
 import { Limiter, allowedOrigin, newLimits, siteOf } from "../lib/mcp/guard.ts";
@@ -376,6 +376,18 @@ test("a link opens on its newest cut, and falls back to the cut in the link when
     assert.match((await see({ film: shareId, cut: null }, true))[1], /no longer on the server/);
     assert.match((await see({ film: null, cut: "broken" }))[1], /damaged/);
   } finally { globalThis.fetch = real; }
+});
+
+test("a shared film turns edits away in one place, and everything else goes through", async () => {
+  const done: string[] = [], room = { shared: true, base: 1, rename(to: string) { done.push(`${to} ${this.base}`); return to; }, async propose() { this.rename("inside"); return "sent"; }, play() { return "playing"; } };
+  lookOnly(room, ["rename", "propose"], (name, args) => room.shared && args[0] !== "allowed" && name !== "play");
+  assert.deepEqual([room.rename("no"), await room.propose(), room.play(), room.rename("allowed")], [undefined, undefined, "playing", "allowed"]);
+  assert.deepEqual(done, ["allowed 1"]);
+  room.shared = false;
+  assert.equal(await room.propose(), "sent");
+  assert.deepEqual(done, ["allowed 1", "inside 1"]);
+  const edits = /lookOnly\(room, \[([^\]]+)\]/.exec(read("lib/store.ts").toString())![1];
+  for (const name of ["renameCut", "removeCut", "verdict", "resolveComment", "propose", "accept", "renameLine", "transcribe", "startComment", "keepMix"]) assert.ok(edits.includes(`"${name}"`), name);
 });
 
 test("a shared film is never written over the person's own film", () => {
