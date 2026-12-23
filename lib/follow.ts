@@ -146,14 +146,25 @@ export async function openLink(link: Link, { sql, sample, show, tell }: Screen, 
   if (!puller) return;
   // A film the server has forgotten rarely comes back, so after a few misses the page only asks when someone returns to it.
   let misses = first?.status === 404 ? 3 : 0;
+  const looking = () => document.visibilityState === "visible";
+  /** A version that arrived while nobody was looking. It is put on screen when someone is, so nothing starts to play in a hidden tab. */
+  let held: Pulled | null = null;
+  const put = async (next: Pulled) => {
+    held = looking() ? null : next;
+    if (!held && !signal.aborted && (await show(CutDoc.open(sql, next.bytes), false))) puller.shown(next);
+  };
   const watch = new Watch(async () => {
     const { status, next, wait } = await puller.pull(signal);
     misses = status === 404 ? misses + 1 : 0;
-    if (next && !signal.aborted && (await show(CutDoc.open(sql, next.bytes), false))) puller.shown(next);
+    if (next) await put(next);
     return { changed: !!next, wait: misses >= 3 ? REST : wait };
-  }, () => document.visibilityState === "visible");
-  const seen = () => (document.visibilityState === "visible" ? watch.wake() : watch.sleep());
-  signal.addEventListener("abort", () => watch.stop(), { once: true });
+  }, looking);
+  const seen = () => {
+    if (!looking()) return watch.sleep();
+    if (held) void put(held).catch(() => {}); // one that cannot be shown is asked for again
+    watch.wake();
+  };
+  signal.addEventListener("abort", () => { watch.stop(); held = null; }, { once: true });
   document.addEventListener("visibilitychange", seen, { signal });
   addEventListener("focus", seen, { signal });
   watch.hold(first?.wait ?? 0);
