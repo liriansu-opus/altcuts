@@ -19,7 +19,8 @@ export function siteOf(req: Request, env: Env = process.env): string {
 /**
  * Browsers name the page a request came from, command-line clients do not. A page that is not ours is turned away.
  * "Same host" alone proves nothing on a private machine, where any name can be pointed at 127.0.0.1, so there it only
- * counts for a bare IP address.
+ * counts for localhost and a bare IP address. While developing, any page on this machine may call. In production, a
+ * page on localhost is just someone else's page.
  */
 export function allowedOrigin(req: Request, env: Env = process.env): boolean {
   const origin = req.headers.get("origin");
@@ -27,9 +28,11 @@ export function allowedOrigin(req: Request, env: Env = process.env): boolean {
   let from: URL;
   try { from = new URL(origin); } catch { return false; }
   if (from.origin !== origin.toLowerCase()) return false;
-  if (from.origin === HOME || (/^https?:$/.test(from.protocol) && LOCAL.test(from.hostname))) return true;
+  if (from.origin === HOME) return true;
+  const local = /^https?:$/.test(from.protocol) && LOCAL.test(from.hostname);
+  if (local && !env.VERCEL && env.NODE_ENV !== "production") return true;
   try { if (env.NEXT_PUBLIC_SITE_URL && new URL(env.NEXT_PUBLIC_SITE_URL).origin === from.origin) return true; } catch { /* not an address */ }
-  return from.host === hostOf(req, env) && (env.VERCEL ? from.protocol === "https:" : isIP(from.hostname) !== 0);
+  return from.host === hostOf(req, env) && (env.VERCEL ? from.protocol === "https:" : local || isIP(from.hostname) !== 0);
 }
 
 /** On Vercel the platform writes these headers itself, so a caller cannot pick its own address. */
@@ -43,19 +46,23 @@ export class Limiter {
   private seen = new Map<string, number[]>();
   readonly most: number;
   readonly span: number;
-  constructor(most: number, span = 60_000) { this.most = most; this.span = span; }
+  /** How many callers are remembered. Beyond it, whoever was quiet longest is forgotten. */
+  readonly callers: number;
+  constructor(most: number, span = 60_000, callers = 5000) { this.most = most; this.span = span; this.callers = callers; }
+  get size() { return this.seen.size; }
+  /** The one place that writes, so the map cannot outgrow its bound. A caller with nothing to count takes no room. */
+  private note(who: string, times: number[]) {
+    this.seen.delete(who); // so the map stays ordered by last use
+    if (times.length) this.seen.set(who, times);
+    if (this.seen.size > this.callers) this.seen.delete(this.seen.keys().next().value!);
+  }
   /** Count `n` hits. Returns 0 when they fit, or the seconds to wait. A refused call does not count. */
   hit(who: string, n = 1, now = Date.now()): number {
-    const times = (this.seen.get(who) ?? []).filter((t) => t > now - this.span);
-    this.seen.delete(who); // so the map stays ordered by last use
-    if (times.length + n > this.most) {
-      this.seen.set(who, times);
-      return Math.max(1, Math.ceil(((times[Math.min(times.length, times.length + n - this.most) - 1] ?? now) + this.span - now) / 1000));
-    }
-    for (let i = 0; i < n; i++) times.push(now);
-    this.seen.set(who, times);
-    if (this.seen.size > 5000) this.seen.delete(this.seen.keys().next().value!);
-    return 0;
+    if (n > this.most) return Math.max(1, Math.ceil(this.span / 1000)); // it would never fit, whoever asks
+    const times = (this.seen.get(who) ?? []).filter((t) => t > now - this.span), over = times.length + n - this.most;
+    if (over <= 0) for (let i = 0; i < n; i++) times.push(now);
+    this.note(who, times);
+    return over > 0 ? Math.max(1, Math.ceil((times[over - 1] + this.span - now) / 1000)) : 0;
   }
 }
 export interface Limits { calls: Limiter; writes: Limiter; reads: Limiter }
@@ -93,7 +100,9 @@ export const guarded = (handle: (req: Request) => Promise<Response>, limits: Lim
   if (body === null) return refuse(413, "This request is too large. A cut is described in a few hundred bytes.");
   let sent: unknown;
   try { sent = JSON.parse(body); } catch { sent = null; } // the handler answers malformed JSON in its own words
-  const writes = (Array.isArray(sent) ? sent : [sent]).filter((m) => m?.method === "tools/call" && WRITES.has(m.params?.name)).length, held = writes ? limits.writes.hit(who, writes) : 0;
+  // Several calls in one body count one by one.
+  const list = Array.isArray(sent) ? sent : [sent], writes = list.filter((m) => m?.method === "tools/call" && WRITES.has(m.params?.name)).length;
+  const held = (list.length > 1 && limits.calls.hit(who, list.length - 1)) || (writes && limits.writes.hit(who, writes));
   if (held) return tooMany(held);
   return handle(new Request(req.url, { method: "POST", headers: req.headers, body, signal: req.signal }));
 };

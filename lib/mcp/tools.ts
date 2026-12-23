@@ -10,7 +10,7 @@ import { gzip } from "../cut/pack.ts";
 import { resolve } from "../cut/resolve.ts";
 import { packCut, unpackCut } from "../cut/share.ts";
 import type { Graph, NamedCut, Plan } from "../cut/types.ts";
-import { MAX_BYTES, MAX_PACKED, inspectFilm, openFilm, outOfBounds } from "./gate.ts";
+import { MAX_BYTES, MAX_PACKED, inspectFilm, openFilm, outOfBounds, overrun } from "./gate.ts";
 import { isShare, newFilmId, owns, pack, readFilmId, serial, type Driver, type Kept } from "./store.ts";
 
 /** Something the agent can act on. Its fields go into the answer as they are. */
@@ -25,11 +25,15 @@ let sql: Promise<SqlJsStatic> | null = null, sample: Promise<Uint8Array> | null 
 const SQL = () => (sql ??= initSqlJs());
 /** The bundled film, packed. It is read once per process. */
 const samplePacked = () => (sample ??= readFile(join(process.cwd(), "public", "samples", "default", "film.cut.gz")).then((b) => new Uint8Array(b)));
-const openSample = async () => openFilm(await SQL(), await samplePacked());
+/** Open a film for one job and close it again, whatever happens. Every film on this side goes through here. */
+async function using<T>(packed: Uint8Array, job: (doc: CutDoc) => T | Promise<T>): Promise<T> {
+  const doc = await openFilm(await SQL(), packed);
+  try { return await job(doc); } finally { doc.close(); }
+}
 
 const round = (n: number) => +n.toFixed(2);
 const said = (p: Plan) => p.lines.map((l) => l.text).join(" ");
-const kept = (d: Desk) => (d.store.name === "warm" ? "This server keeps films in memory only, so the session can end at any time. permalinkUrl always works." : "Seven days after the last change.");
+const kept = (d: Desk) => (d.store.name === "warm" ? "This server has no shared storage, so the film lasts only while this instance runs, and editorUrl may lose it at any time. permalinkUrl works regardless." : "Seven days after the last change.");
 const watch = (d: Desk, share: string, link?: string | null) => `${d.site}/?film=${share}${link ? `#p=${link}` : ""}`;
 
 function parse(filmId: string) {
@@ -45,33 +49,47 @@ async function load(d: Desk, filmId: string): Promise<{ share: string; now: Kept
 
 /** Pack a film for the store, after checking that it is small enough and still adds up. */
 async function seal(doc: CutDoc): Promise<Uint8Array> {
-  const bytes = doc.export(), packed = await gzip(bytes);
-  if (bytes.length > MAX_BYTES || packed.length > MAX_PACKED) throw new Problem("film_full", "This film holds as many cuts as it can. Call create_film to start a new one. The cuts made so far stay where they are.");
-  const wrong = inspectFilm(await openFilm(await SQL(), bytes));
+  const full = () => new Problem("film_full", "This film holds as many cuts as it can. Call create_film to start a new one. The cuts made so far stay where they are.");
+  const bytes = doc.export();
+  if (bytes.length > MAX_BYTES) throw full();
+  const packed = await gzip(bytes);
+  if (packed.length > MAX_PACKED) throw full();
+  const wrong = await using(bytes, inspectFilm);
   if (wrong.length) throw new Problem("unsound_film", "This change would damage the film, so it was not written.", { problems: wrong });
   return packed;
 }
 
 export async function createFilm(d: Desk) {
-  const doc = await openSample(), g = doc.graph(), { share, film } = newFilmId(), first = pack(1, parse(film).owner, await seal(doc));
-  if (!(await d.store.swap(share, 0, first))) throw new Error("The new id is taken.");
-  return {
-    filmId: film, shareId: share, version: first.version, editorUrl: watch(d, share), kept: kept(d),
-    summary: { title: g.film.meta.title, slots: slotsOf(g).map((s) => ({ switch: s.switch, label: s.label })), filmedLines: inventory(g).length, cuts: cutsOf(g).map((c) => ({ cutId: c.id, name: c.name, seconds: round(resolve(g, c.switches).duration) })) },
-  };
+  return using(await samplePacked(), async (doc) => {
+    const g = doc.graph(), { share, film } = newFilmId(), first = pack(1, parse(film).owner, await seal(doc));
+    if (!(await d.store.swap(share, 0, first))) throw new Error("The new id is taken.");
+    return {
+      filmId: film, shareId: share, version: first.version, editorUrl: watch(d, share), kept: kept(d),
+      summary: { title: g.film.meta.title, slots: slotsOf(g).map((s) => ({ switch: s.switch, label: s.label })), filmedLines: inventory(g).length, cuts: cutsOf(g).map((c) => ({ cutId: c.id, name: c.name, seconds: round(resolve(g, c.switches).duration) })) },
+    };
+  });
 }
 
 export async function getFilm(d: Desk, filmId: string) {
-  const { share, now } = await load(d, filmId), g = (await openFilm(await SQL(), now.data)).graph(), all = cutsOf(g), { comment: _, cuts, ...brief } = filmBrief(g, all[0].id, null);
+  const { share, now } = await load(d, filmId), g = await using(now.data, (doc) => doc.graph()), all = cutsOf(g), { comment: _, cuts, ...brief } = filmBrief(g, all[0].id, null);
   return { version: now.version, editorUrl: watch(d, share), ...brief, base: { cutId: all[0].id, ...brief.base }, cuts: cuts.map((c, i) => ({ cutId: all[i].id, ...c })) };
 }
 
-/** The link that needs no server. It is played back against a fresh copy of the bundled film before it is handed out. */
-async function permalink(d: Desk, g: Graph, cut: NamedCut, plan: Plan) {
-  const doc = await openSample(), link = await packCut(doc.graph(), g, cut);
-  if (!link) return null;
-  const again = await unpackCut(doc, link), twin = resolve(doc.graph(), again.switches);
-  return twin.duration === plan.duration && said(twin) === said(plan) ? { link, url: `${d.site}/?sample=1#p=${link}` } : null;
+const NO_LINK = "No permalink could be made for this cut. The cut itself is fine. Give the person editorUrl instead.";
+/**
+ * The link that needs no server. It is played back against a fresh copy of the bundled film before it is handed out,
+ * and unpackCut compares every take, time and line. A link that cannot be made is a warning, never a failure: by now
+ * the cut has been written, or checked, and that answer must reach the agent.
+ */
+async function permalink(d: Desk, g: Graph, cut: NamedCut): Promise<{ link: string | null; url: string | null; warnings: string[] }> {
+  try {
+    const link = await using(await samplePacked(), (doc) => packCut(doc.graph(), g, cut));
+    if (link) {
+      await using(await samplePacked(), (doc) => unpackCut(doc, link));
+      return { link, url: `${d.site}/?sample=1#p=${link}`, warnings: [] };
+    }
+  } catch (e) { console.error("altcuts permalink:", e instanceof Error ? e.message : "unknown error"); }
+  return { link: null, url: null, warnings: [NO_LINK] };
 }
 
 const TRIES = 16;
@@ -83,10 +101,12 @@ export async function proposeCut(d: Desk, filmId: string, ask: Ask, expectedVers
       if (i) await new Promise((ok) => setTimeout(ok, Math.random() * 25 * 2 ** Math.min(i, 5)));
       const { now } = await load(d, filmId);
       if (expectedVersion !== undefined && now.version !== expectedVersion) throw await conflict();
-      const doc = await openFilm(await SQL(), now.data), { cut, g } = add(doc, ask), next = pack(now.version + 1, now.owner, await seal(doc));
+      // Everything that can go wrong with the cut goes wrong before it is written.
+      const { cut, g, next } = await using(now.data, async (doc) => ({ ...add(doc, ask), next: pack(now.version + 1, now.owner, await seal(doc)) }));
+      const plan = resolve(g, cut.switches), warnings = hints(g, cut, plan);
       if (!(await d.store.swap(share, now.version, next))) { if (expectedVersion !== undefined) throw await conflict(); continue; }
-      const plan = resolve(g, cut.switches), perm = await permalink(d, g, cut, plan);
-      return { version: next.version, cutId: cut.id, name: cut.name, durationSec: round(plan.duration), transcript: said(plan), warnings: hints(g, cut, plan), editorUrl: watch(d, share, perm?.link), permalinkUrl: perm?.url ?? null };
+      const perm = await permalink(d, g, cut);
+      return { version: next.version, cutId: cut.id, name: cut.name, durationSec: round(plan.duration), transcript: said(plan), warnings: [...warnings, ...perm.warnings], editorUrl: watch(d, share, perm.link), permalinkUrl: perm.url };
     }
     throw new Problem("busy", "Many cuts are being added at once, and this one was not written. Call propose_cut again.");
   });
@@ -101,7 +121,7 @@ function add(doc: CutDoc, ask: Ask) {
     if (twin) problems.push(`changes: this is the same film as "${twin.name}" (${twin.id}). Change something else, or build a new option.`);
   }
   if (!proposal || problems.length) throw new Problem("invalid_proposal", "Nothing was written. Fix these and call propose_cut again.", { problems });
-  const cut = applyProposal(doc, proposal), after = doc.graph(), wrong = [...resolve(after, cut.switches).warnings, ...outOfBounds(after, [...after.nodes.keys()].filter((id) => !g.nodes.has(id)))];
+  const cut = applyProposal(doc, proposal), after = doc.graph(), plan = resolve(after, cut.switches), wrong = [...plan.warnings, ...outOfBounds(after, [...after.nodes.keys()].filter((id) => !g.nodes.has(id))), ...overrun(after, plan)];
   if (wrong.length) throw new Problem("invalid_proposal", "Nothing was written. The cut does not play.", { problems: wrong });
   return { cut, g: after };
 }
@@ -116,19 +136,16 @@ function hints(g: Graph, cut: NamedCut, plan: Plan): string[] {
 }
 
 export async function checkCut(d: Desk, filmId: string, cutId?: string) {
-  const { share, now } = await load(d, filmId), g = (await openFilm(await SQL(), now.data)).graph(), all = cutsOf(g), cut = cutId ? all.find((c) => c.id === cutId) : all.at(-1);
+  const { share, now } = await load(d, filmId), g = await using(now.data, (doc) => doc.graph()), all = cutsOf(g), cut = cutId ? all.find((c) => c.id === cutId) : all.at(-1);
   if (!cut) throw new Problem("unknown_cut", `There is no cut "${cutId}".`, { cuts: all.map((c) => ({ cutId: c.id, name: c.name })) });
-  const plan = resolve(g, cut.switches), perm = await permalink(d, g, cut, plan);
+  const plan = resolve(g, cut.switches), perm = await permalink(d, g, cut);
   return {
     version: now.version, cutId: cut.id, name: cut.name, bet: cut.bet, durationSec: round(plan.duration),
     segments: plan.segments.map((s) => ({ start: round(s.start), end: round(s.end), slot: slotsOf(g).find((x) => x.switch === s.slot)?.label ?? s.slot, option: s.slot && s.option ? optionLabel(g, s.slot, s.option) : null, sound: s.sound?.asset ?? null, picture: s.picture?.asset ?? null, from: s.sound ? round(s.sound.in) : null, says: plan.lines.filter((l) => l.start < s.end - 1e-3 && l.end > s.start + 1e-3).map((l) => l.text).join(" ") })),
-    transcript: said(plan), problems: outOfBounds(g, plan.segments.flatMap((s) => s.leaves.map((n) => n.id))), warnings: hints(g, cut, plan),
-    editorUrl: watch(d, share, perm?.link), permalinkUrl: perm?.url ?? null,
+    transcript: said(plan), problems: [...new Set([...outOfBounds(g, plan.segments.flatMap((s) => s.leaves.map((n) => n.id))), ...overrun(g, plan)])], warnings: [...hints(g, cut, plan), ...perm.warnings],
+    editorUrl: watch(d, share, perm.link), permalinkUrl: perm.url,
   };
 }
 
-/** The film behind a share id, for the page that watches it. On your own machine the full film id works too. */
-export async function readShared(store: Driver, id: string, known?: string) {
-  const share = isShare(id) ? id : store.name === "fs" ? readFilmId(id)?.share : undefined;
-  return share ? store.read(share, known) : null;
-}
+/** The film behind a share id, for the page that watches it. A film id can write, so it has no business in an address. */
+export const readShared = async (store: Driver, id: string, known?: string) => (isShare(id) ? store.read(id, known) : null);
