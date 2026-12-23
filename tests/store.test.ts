@@ -14,10 +14,11 @@ import { root, scratch, withFilm } from "./helpers/films.ts";
 const place = scratch(), film = (version = 1, byte = 1) => pack(version, "ab".repeat(32), new Uint8Array([version, byte]));
 const day = 24 * 3600_000;
 
-/** Run one piece of code in several Node processes at once. Each prints one line of JSON. */
+/** Run one piece of code in several Node processes at once. Each prints one line of JSON. `ready(dir, n)` waits until all `n` have come that far. */
+const READY = `const ready = async (dir, n) => { const { mkdirSync, readdirSync, writeFileSync } = await import("node:fs"); mkdirSync(dir, { recursive: true }); writeFileSync(dir + "/" + process.pid, ""); while (readdirSync(dir).length < n) await new Promise((ok) => setTimeout(ok, 1)); };`;
 const apart = (runs: string[][], code: string) => Promise.all(runs.map((args) => new Promise<Answer>((ok, no) => {
   let out = "";
-  const p = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code, ...args], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
+  const p = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", READY + code, ...args], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
   p.stdout.on("data", (d) => (out += d)); p.on("close", () => { try { ok(JSON.parse(out) as Answer); } catch (e) { no(e); } });
 })));
 
@@ -97,19 +98,19 @@ test("five cuts proposed at once are all kept, on every kind of store", async (t
 });
 
 test("one version, many writers: exactly one gets it, whether they share a process or not", async () => {
-  const at = place(), { share } = newFilmId();
+  const at = place(), gate = place(), { share } = newFilmId();
   await new FileDriver(at).swap(share, 0, film());
-  const wins = await apart([1, 2, 3, 4, 5, 6].map((i) => [at, share, String(i), String(Date.now() + 700)]), `const { FileDriver, pack } = await import("./lib/mcp/store.ts"); const [at, share, i, go] = process.argv.slice(1), d = new FileDriver(at); let won = [];
-    while (Date.now() < +go) await new Promise((ok) => setTimeout(ok, 1));
-    for (let v = 1; v <= 40; v++) { while (((await d.read(share))?.version ?? 0) < v) await new Promise((ok) => setTimeout(ok, 1)); if (await d.swap(share, v, pack(v + 1, "ab".repeat(32), new Uint8Array([v + 1, +i])))) won.push(v); } console.log(JSON.stringify(won));`);
+  const wins = await apart([1, 2, 3, 4, 5, 6].map((i) => [at, share, String(i), gate]), `const { FileDriver, pack } = await import("./lib/mcp/store.ts"); const [at, share, i, gate] = process.argv.slice(1), d = new FileDriver(at); let won = [];
+    await ready(gate, 6);
+    for (let v = 1; v <= 40; v++) { while (((await d.read(share))?.version ?? 0) < v) await new Promise((ok) => setTimeout(ok, 1)); if (await d.swap(share, v, pack(v + 1, "ab".repeat(32), new Uint8Array([v + 1, +i])))) { won.push(v); await new Promise((ok) => setTimeout(ok, 5)); } } console.log(JSON.stringify(won));`);
   assert.deepEqual((wins as unknown as number[][]).flat().sort((a, b) => a - b), Array.from({ length: 40 }, (_, i) => i + 1), "no version was written twice, and none was lost");
   assert.ok((wins as unknown as number[][]).filter((w) => w.length).length > 1, "they really took turns");
   assert.equal((await new FileDriver(at).read(share))!.version, 41);
 });
 
 test("clearing out while others write: the bound holds, the newest stay, and no write is lost on the way", async () => {
-  const at = place(), made = (await apart([1, 2, 3, 4].map(() => [at, String(Date.now() + 700)]), `const { FileDriver, newFilmId, pack } = await import("./lib/mcp/store.ts"); const d = new FileDriver(process.argv[1], 5), out = [];
-    while (Date.now() < +process.argv[2]) await new Promise((ok) => setTimeout(ok, 1));
+  const at = place(), gate = place(), made = (await apart([1, 2, 3, 4].map(() => [at, gate]), `const { FileDriver, newFilmId, pack } = await import("./lib/mcp/store.ts"); const d = new FileDriver(process.argv[1], 5), out = [];
+    await ready(process.argv[2], 4);
     for (let i = 0; i < 25; i++) { const { share } = newFilmId(); if (!(await d.swap(share, 0, pack(1, "ab".repeat(32), new Uint8Array(2000))))) throw new Error("refused"); out.push(share); } console.log(JSON.stringify(out));`)) as unknown as string[][];
   const d = new FileDriver(at, 5), kept = (await Promise.all(made.flat().map(async (s) => ((await d.read(s)) ? s : null)))).filter(Boolean);
   assert.equal(kept.length, 5);
