@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { cutsOf } from "../lib/cut/meta.ts";
 import { inspectFilm, unpackFilm } from "../lib/mcp/gate.ts";
-import { FileDriver, RedisDriver, TTL, WarmDriver, newFilmId, pack, pickDriver, type Driver } from "../lib/mcp/store.ts";
+import { FileDriver, TTL, WarmDriver, newFilmId, pack, pickDriver, type Driver } from "../lib/mcp/store.ts";
 import { agent, answerFirst, type Answer } from "./helpers/agent.ts";
 import { root, scratch, withFilm } from "./helpers/films.ts";
+import { redisServer } from "./helpers/redis.ts";
 
 const place = scratch(), film = (version = 1, byte = 1) => pack(version, "ab".repeat(32), new Uint8Array([version, byte]));
 const day = 24 * 3600_000;
@@ -22,34 +21,6 @@ const apart = (runs: string[][], code: string) => Promise.all(runs.map((args) =>
   const p = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", READY + code, ...args], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
   p.stdout.on("data", (d) => (out += d)); p.on("close", () => { try { ok(JSON.parse(out) as Answer); } catch (e) { no(e); } });
 })));
-
-/** A stand-in for the REST interface of Upstash in front of a real Redis, when this machine has one. */
-async function redis() {
-  const free = () => new Promise<number>((ok) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as { port: number }; s.close(() => ok(port)); }); });
-  const port = await free(), child = spawn("redis-server", ["--port", String(port), "--bind", "127.0.0.1", "--save", "", "--appendonly", "no"], { stdio: "ignore" });
-  const up = await new Promise<boolean>((ok) => { child.on("error", () => ok(false)); const until = Date.now() + 5000, knock = () => connect(port, "127.0.0.1").on("connect", function (this: Socket) { this.end(); ok(true); }).on("error", () => (Date.now() > until ? ok(false) : setTimeout(knock, 50))); knock(); });
-  if (!up) return null;
-  const ask = (...args: string[]) => new Promise<unknown>((ok, no) => {
-    const c = connect(port, "127.0.0.1"); let buf: Buffer = Buffer.alloc(0);
-    const parse = (at: number): [unknown, number] | null => {
-      const end = buf.indexOf("\r\n", at); if (end < 0) return null;
-      const kind = String.fromCharCode(buf[at]), head = buf.toString("latin1", at + 1, end);
-      if (kind === ":" || kind === "+" || kind === "-") return [kind === ":" ? Number(head) : kind === "-" ? new Error(head) : head, end + 2];
-      const size = Number(head); if (size < 0) return [null, end + 2];
-      if (kind === "$") return buf.length < end + 4 + size ? null : [buf.toString("latin1", end + 2, end + 2 + size), end + 4 + size];
-      const out: unknown[] = []; let p = end + 2;
-      for (let i = 0; i < size; i++) { const x = parse(p); if (!x) return null; out.push(x[0]); p = x[1]; }
-      return [out, p];
-    };
-    c.on("data", (d: Buffer) => { buf = Buffer.concat([buf, d]); const x = parse(0); if (x) { c.end(); if (x[0] instanceof Error) no(x[0]); else ok(x[0]); } }).on("error", no);
-    c.write(`*${args.length}\r\n${args.map((a) => `$${Buffer.byteLength(a)}\r\n${a}\r\n`).join("")}`);
-  });
-  const http = createServer((req, res) => {
-    let body = ""; req.on("data", (d) => (body += d)).on("end", () => void ask(...(JSON.parse(body) as unknown[]).map(String)).then((result) => res.end(JSON.stringify({ result })), (e) => { res.statusCode = 400; res.end(JSON.stringify({ error: e.message })); }));
-  });
-  await new Promise<void>((ok) => http.listen(0, "127.0.0.1", ok));
-  return { ask, driver: new RedisDriver(`http://127.0.0.1:${(http.address() as { port: number }).port}`, "placeholder"), stop: () => { http.closeAllConnections(); http.close(); child.kill(); } };
-}
 
 /** Five agents that do not share a process: each has its own server and its own driver, so only the store keeps them apart. */
 async function fiveAtOnce(drivers: Driver[], queue = false) {
@@ -78,21 +49,22 @@ test("five cuts proposed at once are all kept, on every kind of store", async (t
     assert.deepEqual(runs.map((o) => o.version).sort(), [2, 3, 4, 5, 6]);
     await withFilm((doc) => assert.equal(cutsOf(doc.graph()).length, 8), await unpackFilm((await store.read(shareId))!.data!));
   });
-  const real = await redis();
+  const real = await redisServer();
   await t.test("redis", { skip: real ? false : "no redis-server on this machine" }, async () => {
     try {
-      for (let i = 0; i < 3; i++) await fiveAtOnce([real!.driver]);
+      for (let i = 0; i < 3; i++) await fiveAtOnce([real!.driver(), real!.driver()]);
+      const d = real!.driver();
       const { share } = newFilmId(), one = pack(1, "ab".repeat(32), new Uint8Array([1, 2, 255])), key = `altcuts:film:${share}`, left = async () => Number(await real!.ask("TTL", key));
-      assert.equal(await real!.driver.read(share), null);
-      assert.equal(await real!.driver.swap(share, 0, one), true);
+      assert.equal(await d.read(share), null);
+      assert.equal(await d.swap(share, 0, one), true);
       assert.ok((await left()) > TTL - 10 && (await left()) <= TTL, "a week");
-      assert.equal(await real!.driver.swap(share, 0, one), false);
-      assert.deepEqual((await real!.driver.read(share))!.data, one.data);
-      assert.equal((await real!.driver.read(share, one.tag))!.data, null);
+      assert.equal(await d.swap(share, 0, one), false);
+      assert.deepEqual((await d.read(share))!.data, one.data);
+      assert.equal((await d.read(share, one.tag))!.data, null);
       await real!.ask("EXPIRE", key, "100");
-      await real!.driver.read(share); await real!.driver.swap(share, 0, one);
+      await d.read(share); await d.swap(share, 0, one);
       assert.ok((await left()) <= 100, "neither reading nor a refused write buys time");
-      assert.equal(await real!.driver.swap(share, 1, film(2)), true);
+      assert.equal(await d.swap(share, 1, film(2)), true);
       assert.ok((await left()) > TTL - 10, "a new version does");
     } finally { real!.stop(); }
   });

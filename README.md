@@ -128,16 +128,19 @@ Import the repository and deploy. There is nothing you have to configure. Editin
 
 | Variable | Does |
 | --- | --- |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Keeps the films agents make for seven days after the last change, shared by every server. Recommended once other people use it. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Keeps the films agents make for seven days after the last change, shared by every server. Recommended once other people use it. The Vercel Marketplace names the same two `KV_REST_API_URL` and `KV_REST_API_TOKEN`, and those work as they are. |
+| `ALTCUTS_REDIS_TTL_SECONDS` | How long Redis keeps a film after its last change, from 60 to 2592000 seconds. Seven days (604800) by default. |
 | `NEXT_PUBLIC_SITE_URL` | The address in links and previews, if it is not the production domain. |
 
-What following a film can promise depends on those two:
+What following a film can promise depends on the first two:
 
 | | With Upstash Redis | Without a database |
 | --- | --- | --- |
 | Who can follow | Every server instance reads the same film | Only the instance that made the film has it, so it is best effort |
-| How long | Seven days after the last change | No promise: until that instance goes, which can be minutes |
+| How long | Seven days after the last change, or as long as you set | No promise: until that instance goes, which can be minutes |
 | `#p=` permalinks | Work | Work |
+
+To see which one a deployment has, let an agent call `create_film` and read `kept` in the answer. Upstash bills a script as one command and one more for each call inside it, so an open page that finds nothing new costs two and a new cut costs six. Leave read regions off: each one adds to the bill of every write.
 
 When a film is gone the agent is told to start a new one, and whoever opens its link is told as well.
 
@@ -169,7 +172,7 @@ claude -p "Use altcuts to make one shorter cut. Give me both links." \
   --no-session-persistence --allowedTools "mcp__altcuts__*"
 ```
 
-On your own machine films are kept in one SQLite file in the temporary directory: for a week at most, the newest 500, and only until the system empties that directory. `npm test` covers the rest: cuts written at once from several processes, forged origins, limits, damaged files and links, and the real room with a slow network. The Redis tests run when `redis-server` is installed.
+On your own machine films are kept in one SQLite file in the temporary directory: for a week at most, the newest 500, and only until the system empties that directory. `npm test` covers the rest: cuts written at once from several processes, forged origins, limits, damaged files and links, and the real room with a slow network. The Redis tests use a small stand-in, and run once more against the real thing when `redis-server` is installed.
 
 ### Timing every control
 

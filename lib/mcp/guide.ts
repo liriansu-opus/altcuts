@@ -62,7 +62,7 @@ The answer holds an Editor link. Keep it open and in view: a new cut appears in 
 
 - You bring the model. altcuts never calls one, and never asks for a key.
 - No video is uploaded and no address is fetched. Films here are made from the bundled footage.
-- With a database behind the server, a film is kept for seven days after its last change and every instance can follow it. Without one, it lives on one machine or in one server instance and may be gone sooner, on a serverless host at any time. The \`kept\` field of create_film says which.
+- With a database behind the server, a film is kept for seven days after its last change, unless whoever runs it chose another time, and every instance can follow it. Without one, it lives on one machine or in one server instance and may be gone sooner, on a serverless host at any time. The \`kept\` field of create_film says which.
 - A permalink holds the cut itself and works either way. It is tied to the bundled film it was made from.
 
 ## More

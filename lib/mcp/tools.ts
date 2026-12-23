@@ -11,7 +11,7 @@ import { resolve } from "../cut/resolve.ts";
 import { packCut, unpackCut } from "../cut/share.ts";
 import type { Graph, NamedCut, Plan } from "../cut/types.ts";
 import { MAX_BYTES, MAX_PACKED, inspectFilm, openFilm, outOfBounds, overrun } from "./gate.ts";
-import { isShare, newFilmId, owns, pack, readFilmId, serial, type Driver, type Kept } from "./store.ts";
+import { TTL, isShare, newFilmId, owns, pack, readFilmId, serial, type Driver, type Kept } from "./store.ts";
 
 /** Something the agent can act on. Its fields go into the answer as they are. */
 export class Problem extends Error {
@@ -33,11 +33,13 @@ async function using<T>(packed: Uint8Array, job: (doc: CutDoc) => T | Promise<T>
 
 const round = (n: number) => +n.toFixed(2);
 const said = (p: Plan) => p.lines.map((l) => l.text).join(" ");
-const KEPT: Record<Driver["name"], string> = {
-  redis: "Seven days after the last change.",
+const UNITS: [number, string][] = [[86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]];
+const span = (seconds: number) => { const [size, unit] = UNITS.find(([s]) => seconds % s === 0)!, n = seconds / size; return `${n} ${unit}${n === 1 ? "" : "s"}`; };
+const KEPT: Record<Exclude<Driver["name"], "redis">, string> = {
   fs: "Up to seven days after the last change, in the temporary directory of this one machine. It goes earlier when that directory is emptied or when many newer films arrive. permalinkUrl works regardless.",
   warm: "This server has no shared storage, so the film lasts only while this instance runs, and editorUrl may lose it at any time. permalinkUrl works regardless.",
 };
+const kept = ({ name, ttl = TTL }: Driver) => (name === "redis" ? `${span(ttl)} after the last change, on every instance of this server.` : KEPT[name]);
 const watch = (d: Desk, share: string, link?: string | null) => `${d.site}/?film=${share}${link ? `#p=${link}` : ""}`;
 
 function parse(filmId: string) {
@@ -68,7 +70,7 @@ export async function createFilm(d: Desk) {
     const g = doc.graph(), { share, film } = newFilmId(), first = pack(1, parse(film).owner, await seal(doc));
     if (!(await d.store.swap(share, 0, first))) throw new Error("The new id is taken.");
     return {
-      filmId: film, shareId: share, version: first.version, editorUrl: watch(d, share), kept: KEPT[d.store.name],
+      filmId: film, shareId: share, version: first.version, editorUrl: watch(d, share), kept: kept(d.store),
       summary: { title: g.film.meta.title, slots: slotsOf(g).map((s) => ({ switch: s.switch, label: s.label })), filmedLines: inventory(g).length, cuts: cutsOf(g).map((c) => ({ cutId: c.id, name: c.name, seconds: round(resolve(g, c.switches).duration) })) },
     };
   });

@@ -54,4 +54,4 @@ Slots you leave out stay as they are in the base. A line may come from any slot.
 - `check_cut` gives the length, every segment, the transcript and any warnings. It takes any cut, the bundled ones too, and the newest by default.
 - `version_conflict` means someone wrote first. Call `get_film`, look at what is new, and propose again. Leave out `expectedVersion` to have this handled for you.
 - An unknown film has expired. Call `create_film` and send the same proposal again.
-- `kept` in the answer of `create_film` says how long this film lasts: seven days after the last change where the server has a database, at most that long in the temporary directory of a single machine, and otherwise only as long as one server instance runs.
+- `kept` in the answer of `create_film` says how long this film lasts: seven days after the last change where the server has a database, unless whoever runs it chose another time, at most seven days in the temporary directory of a single machine, and otherwise only as long as one server instance runs.
