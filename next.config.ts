@@ -12,8 +12,6 @@ const config: NextConfig = {
   outputFileTracingExcludes: { "/api/export-mp4": ["./public/samples/**"] },
   // New films on the server start as a copy of the bundled one.
   outputFileTracingIncludes: { "/api/mcp": ["./public/samples/default/film.cut.gz", "./node_modules/sql.js/dist/sql-wasm.wasm"] },
-  // An agent that asks for Markdown gets the guide instead of the room.
-  rewrites: async () => ({ beforeFiles: [{ source: "/", has: [{ type: "header", key: "accept", value: "(.*)text/markdown(.*)" }], destination: "/index.md" }], afterFiles: [], fallback: [] }),
   headers: async () => [
     { source: "/:path*", headers: [
       { key: "X-Content-Type-Options", value: "nosniff" },
@@ -21,7 +19,8 @@ const config: NextConfig = {
       { key: "X-Frame-Options", value: "SAMEORIGIN" },
       { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
     ] },
-    { source: "/", headers: [{ key: "Vary", value: "Accept" }, { key: "Link", value: '</llms.txt>; rel="alternate"; type="text/plain"' }] },
+    // The page and the guide share this address, see proxy.ts. A cache has to tell them apart, or ask again.
+    { source: "/", headers: [{ key: "Vary", value: "Accept" }, { key: "Cache-Control", value: "public, max-age=0, must-revalidate" }, { key: "Link", value: '</llms.txt>; rel="alternate"; type="text/plain"' }] },
     // The film, its takes and the WebAssembly belong together. Ask each time, and a matching ETag costs nothing.
     { source: "/samples/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }] },
     { source: "/sql-wasm.wasm", headers: [{ key: "Content-Type", value: "application/wasm" }, { key: "Cache-Control", value: "public, max-age=0, must-revalidate" }] },
