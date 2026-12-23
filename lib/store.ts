@@ -509,8 +509,9 @@ export class Room {
     this.say(`${title} saved to the .cut file`, `press ${this.state.cuts.length}`);
     return cut;
   }
-  renameCut(id: string, name: string) {
-    if (name.trim() && !this.state.busy) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
+  /** `film` is the one that was open when the typing began. Two films may well have a cut by the same id. */
+  renameCut(id: string, name: string, film = this.epoch) {
+    if (name.trim() && !this.state.busy && film === this.epoch) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
   }
   removeCut(id: string) { if (this.state.busy) return; this.doc.removeCut(id); this.edited(); }
 

@@ -323,6 +323,21 @@ test("a name typed for a phrase of the last film is not written into this one", 
   room.renameLine(now.asset, now.id, "For this film", room.state.film);
   assert.equal(room.state.plan.lines[0].text, "For this film");
 });
+test("a name typed for a cut of the last film is not written into this one", async () => {
+  const { room } = await openRoom(), other = CutDoc.open(SQL, room.doc.export()), { film: was } = room.state;
+  other.renameCut("opus", "Theirs");
+  await room.open([new File([other.export() as Uint8Array<ArrayBuffer>], "theirs.cut")]);
+  assert.equal(room.state.cuts[0].id, "opus", "both films have a cut by this id");
+  assert.notEqual(room.state.film, was);
+  await until("it is kept", () => room.state.saved === "saved");
+  const puts = db.log.length;
+  room.renameCut("opus", "For the first film", was);
+  assert.equal(room.state.cuts[0].name, "Theirs");
+  await sleep(900);
+  assert.equal(db.log.length, puts, "nothing was written");
+  room.renameCut("opus", "For this film", room.state.film);
+  assert.equal(room.state.cuts[0].name, "For this film");
+});
 
 // ---- what a press costs ----
 test("thirty switches never read the film back", async () => {

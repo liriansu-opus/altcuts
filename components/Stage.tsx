@@ -78,7 +78,7 @@ const Caption = memo(function Caption() {
 
 /** Play and time, the cuts in the middle, sound and comments. */
 const Controls = memo(function Controls() {
-  const s = useRoom("playing", "plan", "cuts", "cut", "muted", "audible", "commenting"), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null), silent = s.muted || !s.audible;
+  const s = useRoom("film", "playing", "plan", "cuts", "cut", "muted", "audible", "commenting"), time = useRef<HTMLSpanElement>(null), shelf = useRef<HTMLDivElement>(null), silent = s.muted || !s.audible;
   useTick((t) => { const v = clock(t); if (time.current && time.current.textContent !== v) time.current.textContent = v; });
   useEffect(() => {
     const show = () => shelf.current?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -95,7 +95,7 @@ const Controls = memo(function Controls() {
         <span className="time"><span ref={time}>00:00.0</span><span className="dim"> / {clock(s.plan.duration)}</span></span>
       </div>
       <div className="pills" ref={shelf} data-many={s.cuts.length > 4}>
-        {s.cuts.map((c, i) => <Pill key={c.id} cut={c} n={i + 1} />)}
+        {s.cuts.map((c, i) => <Pill key={`${s.film} ${c.id}`} cut={c} n={i + 1} />)}
         {!s.cut && <span className="pill on mix"><b>Mix</b><button onClick={() => room.keepMix()} title="Keep this mix as a cut" data-testid="keep-mix">Keep</button></span>}
       </div>
       <div className="side end">
@@ -108,7 +108,7 @@ const Controls = memo(function Controls() {
 
 const Pill = memo(function Pill({ cut, n }: { cut: NamedCut; n: number }) {
   const s = useRoom("g", "plans", "cuts", "cut", "plan"), plan = s.plans.get(cut.id)!, on = s.cut?.id === cut.id;
-  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null), timer = useRef<ReturnType<typeof setTimeout>>(undefined), [name, setName] = useState<string | null>(null);
+  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null), timer = useRef<ReturnType<typeof setTimeout>>(undefined), [name, setName] = useState<string | null>(null), [film] = useState(() => room.state.film);
   const show = (el: HTMLElement) => { clearTimeout(timer.current); const r = el.getBoundingClientRect(); timer.current = setTimeout(() => setAt({ left: Math.max(12, Math.min(r.left + r.width / 2 - 146, innerWidth - 304)), bottom: innerHeight - r.top + 14 }), 450); };
   const hide = () => { clearTimeout(timer.current); timer.current = setTimeout(() => { setAt(null); setName(null); }, 160); };
   return (
@@ -119,7 +119,7 @@ const Pill = memo(function Pill({ cut, n }: { cut: NamedCut; n: number }) {
       {at && (
         <div className="card" style={{ position: "fixed", ...at }}>
           {name === null ? <p className="card-title">{cut.name}<span className="num">{clock(plan.duration)}</span></p>
-            : <form onSubmit={(e) => { e.preventDefault(); room.renameCut(cut.id, name); setName(null); }}><input autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Cut name" /></form>}
+            : <form onSubmit={(e) => { e.preventDefault(); room.renameCut(cut.id, name, film); setName(null); }}><input autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Cut name" /></form>}
           {cut.bet && <p className="bet">{cut.bet}</p>}
           {on ? null : <><p className="card-sub">{signed(plan.duration - s.plan.duration)} against {s.cut?.name ?? "your mix"}</p><DiffLines g={s.g} from={s.plan} to={plan} /></>}
           {cut.origin !== "original" && <div className="card-row"><button className="link" onClick={() => setName(cut.name)}>Rename</button>{s.cuts.length > 1 && cut.origin !== "upload" && <button className="link" onClick={() => room.removeCut(cut.id)}>Take off the shelf</button>}</div>}
