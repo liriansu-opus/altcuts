@@ -15,7 +15,7 @@ import type { Comment, Graph, NamedCut, Plan, Switches, Verdict } from "./cut/ty
 import { newFilmFromVideo } from "./cut/upload.ts";
 import { save, sizeOf, zip } from "./download.ts";
 import type { Mp4Request } from "./export/mp4-browser.ts";
-import { linkOf, openLink, withoutLink, type Link } from "./follow.ts";
+import { linkOf, lookOnly, openLink, withoutLink, type Link } from "./follow.ts";
 import { dropFilm, keyOf, loadFilm, loadTake, saveFilm, saveTake, type Saved } from "./persist.ts";
 import { Director } from "./player/director.ts";
 import { MediaLibrary, PLAYABLE, get, makeClip, type Clip, type Source } from "./player/media.ts";
@@ -203,11 +203,6 @@ export class Room {
       },
     });
     if (!this.state.shared) this.unfollow(); // something else was opened meanwhile
-  }
-  /** True, with a word to the person, when the open film is only here to be watched. */
-  private watching() {
-    if (this.state.shared) this.tell("This film is shared for watching. To change it, export the .cut and open that.");
-    return this.state.shared;
   }
   private async sampleFilm(): Promise<Opening> {
     const [sql, bytes] = await Promise.all([this.tools.sql(), bundledFilm()]), doc = CutDoc.open(sql, bytes), { sources } = await this.locate(doc.graph());
@@ -535,7 +530,6 @@ export class Room {
     const { g, cuts, live } = this.state, used = new Set(cuts.map((c) => c.name));
     const hit = cuts.find((c) => same(c.switches, switches));
     if (hit) { this.playCut(hit); return hit; }
-    if (this.watching()) return;
     let title = name ?? "Assembled";
     for (let i = 2; used.has(title); i++) title = `${name ?? "Assembled"} ${i}`;
     const bet = slotsOf(g).map((s) => `${s.label}: ${optionLabel(g, s.switch, switches[s.switch])}`).join(", ");
@@ -549,12 +543,12 @@ export class Room {
   }
   /** `film` is the one that was open when the typing began. Two films may well have a cut by the same id. */
   renameCut(id: string, name: string, film = this.epoch) {
-    if (name.trim() && !this.state.busy && film === this.epoch && !this.watching()) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
+    if (name.trim() && !this.state.busy && film === this.epoch) { this.doc.renameCut(id, name.trim().slice(0, 40)); this.edited(); }
   }
-  removeCut(id: string) { if (this.state.busy || this.watching()) return; this.doc.removeCut(id); this.edited(); }
+  removeCut(id: string) { if (this.state.busy) return; this.doc.removeCut(id); this.edited(); }
 
   verdict(sw: string, key: string, tag: Verdict | null, reason = "") {
-    if (this.state.busy || this.watching()) return;
+    if (this.state.busy) return;
     const { g, live } = this.state, label = optionLabel(g, sw, key);
     this.doc.setVerdict(sw, key, tag, reason);
     this.edited();
@@ -594,7 +588,6 @@ export class Room {
 
   // ---- comments ----
   startComment(on = !this.state.commenting) {
-    if (on && this.watching()) return;
     if (on && this.state.mode !== "stage") this.setMode("stage");
     this.set({ commenting: on, draft: null });
   }
@@ -615,7 +608,7 @@ export class Room {
       this.edited();
     });
   }
-  resolveComment(id: string, done: boolean) { if (this.state.busy || this.watching()) return; this.doc.setCommentResolved(id, done); this.edited(); }
+  resolveComment(id: string, done: boolean) { if (this.state.busy) return; this.doc.setCommentResolved(id, done); this.edited(); }
   jumpToComment(c: Comment) {
     const place = placeOf(this.state.plan, c);
     this.set({ focusComment: c.id, mode: "stage" });
@@ -645,7 +638,7 @@ export class Room {
   /** The note goes at once. The answer may need a moment to notice, or never does, and adds nothing more either way. */
   stop() { if (!this.abort || this.abort.signal.aborted) return; this.abort.abort(); this.set({ composing: false }); }
   async propose(intent: string, comment: Comment | null = null) {
-    if (this.state.busy || this.watching()) return;
+    if (this.state.busy) return;
     this.abort?.abort();
     const { g, cut, cuts, live } = this.state, provider = this.liveProvider;
     // Proposals build on a named cut, so an unsaved mix is kept first.
@@ -697,7 +690,7 @@ export class Room {
     }
   }
   accept(p: Proposal) {
-    if (this.state.busy || this.watching() || this.state.applied[p.id] === "") return; // on its way
+    if (this.state.busy || this.state.applied[p.id] === "") return; // on its way
     this.setMode("stage");
     // The card says so first. The cut is built one frame later.
     this.set({ applied: { ...this.state.applied, [p.id]: "" } });
@@ -726,7 +719,7 @@ export class Room {
 
   // ---- words for an upload ----
   /** `film` is the one that was open when the typing began. Two uploads give their phrases the same names, so the name alone does not tell them apart. */
-  renameLine(asset: string, line: string, text: string, film = this.epoch) { if (text.trim() && !this.state.busy && film === this.epoch && !this.watching()) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
+  renameLine(asset: string, line: string, text: string, film = this.epoch) { if (text.trim() && !this.state.busy && film === this.epoch) { this.doc.renameLine(asset, line, text.trim().slice(0, 200)); this.edited(); } }
   /** The take that could get a transcript: it has sound, phrases, and no words yet. */
   get wordless(): string | null {
     const { g, plan } = this.state;
@@ -735,7 +728,7 @@ export class Room {
   }
   async transcribe() {
     const asset = this.wordless, sound = asset && this.media.get(asset);
-    if (!asset || this.state.busy || this.working || this.watching()) return;
+    if (!asset || this.state.busy || this.working) return;
     if (!sound || !sound.sound || !sound.peaks) return this.tell("The sound of this take is not in memory, so it cannot be transcribed.");
     const abort = new AbortController(), { cancel, show, over } = this.task("Writing down the words", abort);
     show(0);

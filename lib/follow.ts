@@ -78,6 +78,14 @@ export class Watch {
   }
 }
 
+/** Put one question in front of several methods: when `refuse` says yes, the call does nothing. */
+export function lookOnly<T extends object>(on: T, names: (keyof T & string)[], refuse: (name: string, args: unknown[]) => boolean) {
+  for (const name of names) {
+    const run = (on[name] as (...a: unknown[]) => unknown).bind(on);
+    Object.assign(on, { [name]: (...args: unknown[]) => (refuse(name, args) ? undefined : run(...args)) });
+  }
+}
+
 interface Screen {
   sql: SqlJsStatic;
   sample: () => Promise<Uint8Array>;
